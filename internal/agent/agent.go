@@ -141,7 +141,14 @@ func collectFile(ctx context.Context, source Source, state *sourceState, records
 }
 
 func collectJournal(ctx context.Context, source Source, state *sourceState, records chan<- protocol.Record) error {
-	args := []string{"--follow", "--output=json", "--unit=" + source.Unit}
+	return collectCommand(ctx, source, state, records, "journalctl", journalArgs(source, state)...)
+}
+
+// journalArgs builds the journalctl invocation. --all is required, not
+// cosmetic: journalctl writes any field over 4096 bytes as JSON null without
+// it, which silently drops long MESSAGE values.
+func journalArgs(source Source, state *sourceState) []string {
+	args := []string{"--follow", "--output=json", "--all", "--unit=" + source.Unit}
 	if state.journalCursor != "" {
 		args = append(args, "--after-cursor="+state.journalCursor)
 	} else {
@@ -151,7 +158,7 @@ func collectJournal(ctx context.Context, source Source, state *sourceState, reco
 		}
 		args = append(args, "--lines="+lines)
 	}
-	return collectCommand(ctx, source, state, records, "journalctl", args...)
+	return args
 }
 
 func collectDocker(ctx context.Context, source Source, state *sourceState, records chan<- protocol.Record) error {
@@ -170,7 +177,16 @@ func collectCommand(ctx context.Context, source Source, state *sourceState, reco
 	cmd := exec.CommandContext(runCtx, name, args...)
 	reader, writer := io.Pipe()
 	cmd.Stdout = writer
-	cmd.Stderr = writer
+	if source.Type == "docker" {
+		// docker merges container stderr into its own stderr, so this is the
+		// only place a container's stderr output reaches the pipe.
+		cmd.Stderr = writer
+	} else {
+		// journalctl's own warnings go straight to the process's stderr: they
+		// are not JSON, and feeding them into the scanner looks like a
+		// malformed entry and kills the source.
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Start(); err != nil {
 		writer.Close()
 		reader.Close()
@@ -249,10 +265,21 @@ func parseCommandLine(kind, line string) (text string, sourceTime *time.Time, cu
 	if err := json.Unmarshal([]byte(line), &entry); err != nil {
 		return "", nil, "", "", fmt.Errorf("decode journal entry: %w", err)
 	}
-	// MESSAGE is a string for almost every entry and a JSON array of bytes for
-	// entries logged with non-UTF-8 data.
+	// MESSAGE is a string for almost every entry and a JSON array of byte
+	// values for entries logged with non-UTF-8 data. json.Unmarshal into
+	// []byte expects base64, not an array, so the array is decoded into []int
+	// and converted by hand; the raw text is a last resort for anything else.
 	if err := json.Unmarshal(entry.Message, &text); err != nil {
-		text = string(entry.Message)
+		var values []int
+		if err := json.Unmarshal(entry.Message, &values); err == nil {
+			raw := make([]byte, len(values))
+			for i, v := range values {
+				raw[i] = byte(v)
+			}
+			text = string(raw)
+		} else {
+			text = string(entry.Message)
+		}
 	}
 
 	level = journalPriority(entry.Priority)

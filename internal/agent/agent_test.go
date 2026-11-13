@@ -59,8 +59,15 @@ func TestParseCommandLine(t *testing.T) {
 	})
 
 	t.Run("journal binary message", func(t *testing.T) {
-		line, _, _, _, err := parseCommandLine("journald", `{"MESSAGE":[65,66]}`)
-		if err != nil || line != "[65,66]" {
+		line, _, _, _, err := parseCommandLine("journald", `{"MESSAGE":[104,105]}`)
+		if err != nil || line != "hi" {
+			t.Fatalf("unexpected parse result: %q, %v", line, err)
+		}
+	})
+
+	t.Run("journal unparseable message falls back to raw text", func(t *testing.T) {
+		line, _, _, _, err := parseCommandLine("journald", `{"MESSAGE":[1.5,2.5]}`)
+		if err != nil || line != "[1.5,2.5]" {
 			t.Fatalf("unexpected parse result: %q, %v", line, err)
 		}
 	})
@@ -127,5 +134,41 @@ func TestEmitSanitizesInvalidUTF8BeforeChunking(t *testing.T) {
 	}
 	if chunks == 0 {
 		t.Fatal("expected at least one chunk")
+	}
+}
+
+// TestJournalArgsIncludesAll covers finding 3: without --all, journalctl
+// writes any field over 4096 bytes as JSON null.
+func TestJournalArgsIncludesAll(t *testing.T) {
+	args := journalArgs(Source{Unit: "app.service"}, &sourceState{})
+	for _, a := range args {
+		if a == "--all" {
+			return
+		}
+	}
+	t.Fatalf("journalArgs() = %v, missing --all", args)
+}
+
+// TestCollectCommandIgnoresJournaldStderr covers finding 5: journalctl's own
+// warnings arrive on stderr and are not JSON. Merging them into the same
+// stream as stdout makes parseCommandLine fail on the warning line and kills
+// the source. "sh" stands in for journalctl here; no real journalctl runs.
+func TestCollectCommandIgnoresJournaldStderr(t *testing.T) {
+	source := Source{Type: "journald", App: "app", Category: "test", Unit: "app.service"}
+	state := &sourceState{}
+	records := make(chan protocol.Record, 1)
+	script := `echo 'journalctl warning: something' 1>&2; echo '{"MESSAGE":"hi"}'`
+
+	err := collectCommand(context.Background(), source, state, records, "sh", "-c", script)
+	if err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("expected a normal command-exit error, got %v", err)
+	}
+	select {
+	case record := <-records:
+		if record.Line != "hi" {
+			t.Fatalf("unexpected record line %q", record.Line)
+		}
+	default:
+		t.Fatal("expected a record parsed from stdout before the command exited")
 	}
 }
