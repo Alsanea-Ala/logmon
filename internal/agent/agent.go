@@ -21,6 +21,9 @@ import (
 
 var errRejected = errors.New("server rejected request")
 
+// errorLog is a seam: tests swap it for a buffer rather than scraping stderr.
+var errorLog io.Writer = os.Stderr
+
 func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -76,6 +79,7 @@ func collect(ctx context.Context, cfg Config, source Source, records chan<- prot
 		if !cfg.Retry {
 			return fmt.Errorf("collect %s/%s: %w", source.Type, source.App, err)
 		}
+		fmt.Fprintf(errorLog, "collect %s/%s: %v; retrying in %s\n", source.Type, source.App, err, cfg.RetryDelay)
 		if err := wait(ctx, cfg.RetryDelay); err != nil {
 			return nil
 		}
@@ -380,9 +384,13 @@ func send(ctx context.Context, cfg Config, hostname string, records <-chan proto
 			var err error
 			connection, err = connect(ctx, cfg, hostname)
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
 				if errors.Is(err, errRejected) || !cfg.Retry {
 					return err
 				}
+				fmt.Fprintf(errorLog, "connect %s: %v; retrying in %s\n", cfg.Server, err, cfg.RetryDelay)
 				if err := wait(ctx, cfg.RetryDelay); err != nil {
 					return nil
 				}
@@ -407,14 +415,15 @@ func send(ctx context.Context, cfg Config, hostname string, records <-chan proto
 		// matter on a connection that is still alive.
 		_ = active.SetDeadline(time.Now().Add(30 * time.Second))
 		stopCancel := context.AfterFunc(ctx, func() { _ = active.SetDeadline(time.Now()) })
-		if err := active.encoder.Encode(pending); err == nil {
+		sendErr := active.encoder.Encode(pending)
+		if sendErr == nil {
 			var ack protocol.Ack
-			err = protocol.Decode(active.scanner, &ack)
-			if err == nil && !ack.OK {
+			sendErr = protocol.Decode(active.scanner, &ack)
+			if sendErr == nil && !ack.OK {
 				active.Close()
 				return fmt.Errorf("%w: %s", errRejected, ack.Error)
 			}
-			if err == nil {
+			if sendErr == nil {
 				pending = nil
 				stopCancel()
 				_ = active.SetDeadline(time.Time{})
@@ -431,6 +440,7 @@ func send(ctx context.Context, cfg Config, hostname string, records <-chan proto
 		if !cfg.Retry {
 			return fmt.Errorf("send record: connection failed")
 		}
+		fmt.Fprintf(errorLog, "send record: %v; retrying in %s\n", sendErr, cfg.RetryDelay)
 		if err := wait(ctx, cfg.RetryDelay); err != nil {
 			return nil
 		}

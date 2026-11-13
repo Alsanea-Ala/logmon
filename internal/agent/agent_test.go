@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -170,5 +172,166 @@ func TestCollectCommandIgnoresJournaldStderr(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected a record parsed from stdout before the command exited")
+	}
+}
+
+// TestCollectLogsBeforeRetrying covers the collect half of finding 4: a
+// collect failure used to go to retry silently.
+func TestCollectLogsBeforeRetrying(t *testing.T) {
+	var buf bytes.Buffer
+	old := errorLog
+	errorLog = &buf
+	defer func() { errorLog = old }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	cfg := Config{Retry: true, RetryDelay: 5 * time.Millisecond}
+	// An unsupported source type makes collect's switch match nothing and
+	// loop on retry without touching the filesystem or any external command.
+	source := Source{Type: "unsupported", App: "app"}
+	records := make(chan protocol.Record, 1)
+
+	if err := collect(ctx, cfg, source, records); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	if !strings.Contains(buf.String(), "collect unsupported/app") || !strings.Contains(buf.String(), "retrying in") {
+		t.Fatalf("expected a retry log line, got %q", buf.String())
+	}
+}
+
+// TestSendLogsConnectFailureBeforeRetrying covers the connect-error half of
+// finding 4.
+func TestSendLogsConnectFailureBeforeRetrying(t *testing.T) {
+	var buf bytes.Buffer
+	old := errorLog
+	errorLog = &buf
+	defer func() { errorLog = old }()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close() // closed immediately, so every dial fails deterministically
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	cfg := Config{Server: addr, Retry: true, RetryDelay: 5 * time.Millisecond}
+	records := make(chan protocol.Record)
+
+	if err := send(ctx, cfg, "host", records); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	if !strings.Contains(buf.String(), "connect "+addr) || !strings.Contains(buf.String(), "retrying in") {
+		t.Fatalf("expected a retry log line, got %q", buf.String())
+	}
+}
+
+// TestSendResendsRecordAfterLostAckAndLogsFailure covers finding 12 (a lost
+// ACK must not lose the record: at-least-once delivery means the agent
+// resends on reconnect) and the send-failure half of finding 4 (the error
+// that caused the retry must be logged, not discarded).
+func TestSendResendsRecordAfterLostAckAndLogsFailure(t *testing.T) {
+	var buf bytes.Buffer
+	old := errorLog
+	errorLog = &buf
+	defer func() { errorLog = old }()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	gotCh := make(chan protocol.Record, 2)
+	serverErrCh := make(chan error, 1)
+
+	go func() {
+		// First connection: ack the hello, read the record, then drop the
+		// connection without acking it — the lost ACK this test reproduces.
+		conn1, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErrCh <- acceptErr
+			return
+		}
+		scanner1 := protocol.Scanner(conn1)
+		var hello protocol.Hello
+		if decErr := protocol.Decode(scanner1, &hello); decErr != nil {
+			serverErrCh <- decErr
+			return
+		}
+		if encErr := json.NewEncoder(conn1).Encode(protocol.Ack{OK: true}); encErr != nil {
+			serverErrCh <- encErr
+			return
+		}
+		var rec1 protocol.Record
+		if decErr := protocol.Decode(scanner1, &rec1); decErr != nil {
+			serverErrCh <- decErr
+			return
+		}
+		gotCh <- rec1
+		conn1.Close()
+
+		// Second connection: the agent reconnects and must resend the same
+		// unacknowledged record; this time it is acknowledged.
+		conn2, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErrCh <- acceptErr
+			return
+		}
+		defer conn2.Close()
+		scanner2 := protocol.Scanner(conn2)
+		var hello2 protocol.Hello
+		if decErr := protocol.Decode(scanner2, &hello2); decErr != nil {
+			serverErrCh <- decErr
+			return
+		}
+		enc2 := json.NewEncoder(conn2)
+		if encErr := enc2.Encode(protocol.Ack{OK: true}); encErr != nil {
+			serverErrCh <- encErr
+			return
+		}
+		var rec2 protocol.Record
+		if decErr := protocol.Decode(scanner2, &rec2); decErr != nil {
+			serverErrCh <- decErr
+			return
+		}
+		_ = enc2.Encode(protocol.Ack{OK: true})
+		gotCh <- rec2
+	}()
+
+	cfg := Config{Server: listener.Addr().String(), Retry: true, RetryDelay: 5 * time.Millisecond}
+	records := make(chan protocol.Record, 1)
+	records <- protocol.Record{Source: "file", App: "app", Category: "test", Line: "resend me"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sendErrCh := make(chan error, 1)
+	go func() { sendErrCh <- send(ctx, cfg, "host", records) }()
+
+	var got []protocol.Record
+	deadline := time.After(5 * time.Second)
+	for len(got) < 2 {
+		select {
+		case r := <-gotCh:
+			got = append(got, r)
+		case err := <-serverErrCh:
+			t.Fatalf("fake server error: %v", err)
+		case <-deadline:
+			t.Fatalf("timed out waiting for resend, got %d records", len(got))
+		}
+	}
+	cancel()
+	select {
+	case <-sendErrCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("send did not return after context cancellation")
+	}
+
+	if got[0].Line != "resend me" || got[1].Line != "resend me" {
+		t.Fatalf("resent record mismatch: %+v", got)
+	}
+	if !strings.Contains(buf.String(), "send record:") {
+		t.Fatalf("expected a send-failure retry log, got %q", buf.String())
 	}
 }
