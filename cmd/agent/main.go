@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -128,26 +129,12 @@ const (
 )
 
 // LOGMON banner - user provided design
-var logoFrames = []string{
-	`██╗      ██████╗  ██████╗ ███╗   ███╗ ██████╗ ███╗   ██╗
+const logo = `██╗      ██████╗  ██████╗ ███╗   ███╗ ██████╗ ███╗   ██╗
 ██║     ██╔═══██╗██╔════╝ ████╗ ████║██╔═══██╗████╗  ██║
 ██║     ██║   ██║██║  ███╗██╔████╔██║██║   ██║██╔██╗ ██║
 ██║     ██║   ██║██║   ██║██║╚██╔╝██║██║   ██║██║╚██╗██║
 ███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║╚██████╔╝██║ ╚████║
-╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝`,
-	`██╗      ██████╗  ██████╗ ███╗   ███╗ ██████╗ ███╗   ██╗
-██║     ██╔═══██╗██╔════╝ ████╗ ████║██╔═══██╗████╗  ██║
-██║     ██║   ██║██║  ███╗██╔████╔██║██║   ██║██╔██╗ ██║
-██║     ██║   ██║██║   ██║██║╚██╔╝██║██║   ██║██║╚██╗██║
-███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║╚██████╔╝██║ ╚████║
-╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝`,
-	`██╗      ██████╗  ██████╗ ███╗   ███╗ ██████╗ ███╗   ██╗
-██║     ██╔═══██╗██╔════╝ ████╗ ████║██╔═══██╗████╗  ██║
-██║     ██║   ██║██║  ███╗██╔████╔██║██║   ██║██╔██╗ ██║
-██║     ██║   ██║██║   ██║██║╚██╔╝██║██║   ██║██║╚██╗██║
-███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║╚██████╔╝██║ ╚████║
-╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝`,
-}
+╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝`
 
 var logoColors = []string{colorDark, colorCyan, colorTeal, colorAqua}
 
@@ -156,13 +143,12 @@ func animateBanner(ctx context.Context, cfg agent.Config, validationErr error, d
 
 	useColor := shouldColor()
 	if !useColor {
-		printStaticBanner(cfg, validationErr, false)
+		printBanner(os.Stdout, cfg, validationErr, "", false)
 		return
 	}
 
 	fmt.Fprint(os.Stdout, "\x1b[H\x1b[2J")
 
-	frameIdx := 0
 	colorIdx := 0
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
@@ -171,47 +157,52 @@ func animateBanner(ctx context.Context, cfg agent.Config, validationErr error, d
 		select {
 		case <-ctx.Done():
 			fmt.Fprint(os.Stdout, "\x1b[H")
-			printStaticBanner(cfg, validationErr, true)
+			printBanner(os.Stdout, cfg, validationErr, colorDark, true)
 			return
 		case <-ticker.C:
 			fmt.Fprint(os.Stdout, "\x1b[H")
-			renderFrame(frameIdx, colorIdx, cfg, validationErr, useColor)
-			frameIdx = (frameIdx + 1) % len(logoFrames)
+			printBanner(os.Stdout, cfg, validationErr, logoColors[colorIdx], useColor)
 			colorIdx = (colorIdx + 1) % len(logoColors)
 		}
 	}
 }
 
-func renderFrame(frameIdx, colorIdx int, cfg agent.Config, validationErr error, useColor bool) {
-	c := logoColors[colorIdx]
-
-	fmt.Fprint(os.Stdout, c)
-	fmt.Fprint(os.Stdout, logoFrames[frameIdx])
-	fmt.Fprint(os.Stdout, colorReset)
-	fmt.Fprint(os.Stdout, "\n\n")
+// printBanner renders the logo, the config summary, and any validation error
+// to w. logoColor is ignored unless useColor is set, so the animated and
+// static paths can share this rendering with only the colour varying between
+// ticks.
+func printBanner(w io.Writer, cfg agent.Config, validationErr error, logoColor string, useColor bool) {
+	if useColor {
+		fmt.Fprint(w, logoColor)
+	}
+	fmt.Fprint(w, logo)
+	if useColor {
+		fmt.Fprint(w, colorReset)
+	}
+	fmt.Fprint(w, "\n\n")
 
 	// separator
 	if useColor {
-		fmt.Fprint(os.Stdout, colorDim)
+		fmt.Fprint(w, colorDim)
 	}
-	fmt.Fprint(os.Stdout, "---info---")
+	fmt.Fprint(w, "---info---")
 	if useColor {
-		fmt.Fprint(os.Stdout, colorReset)
+		fmt.Fprint(w, colorReset)
 	}
-	fmt.Fprint(os.Stdout, "\n\n")
+	fmt.Fprint(w, "\n\n")
 
-	printInfo("id", cfg.ID, validationErr != nil && !protocol.ValidName(cfg.ID), useColor)
-	printInfo("hostname", cfg.Hostname, false, useColor)
-	printInfo("server", cfg.Server, cfg.Server == "", useColor)
-	printInfo("retry", fmt.Sprintf("%v (%v)", cfg.Retry, cfg.RetryDelay), false, useColor)
+	printInfo(w, "id", cfg.ID, validationErr != nil && !protocol.ValidName(cfg.ID), useColor)
+	printInfo(w, "hostname", cfg.Hostname, false, useColor)
+	printInfo(w, "server", cfg.Server, cfg.Server == "", useColor)
+	printInfo(w, "retry", fmt.Sprintf("%v (%v)", cfg.Retry, cfg.RetryDelay), false, useColor)
 	tokenStatus := "set"
 	tokenBad := false
 	if cfg.Token == "" {
 		tokenStatus = "missing"
 		tokenBad = true
 	}
-	printInfo("token", tokenStatus, tokenBad, useColor)
-	printInfo("sources", fmt.Sprintf("%d", len(cfg.Sources)), len(cfg.Sources) == 0, useColor)
+	printInfo(w, "token", tokenStatus, tokenBad, useColor)
+	printInfo(w, "sources", fmt.Sprintf("%d", len(cfg.Sources)), len(cfg.Sources) == 0, useColor)
 
 	for i, src := range cfg.Sources {
 		var detail string
@@ -230,7 +221,7 @@ func renderFrame(frameIdx, colorIdx int, cfg agent.Config, validationErr error, 
 			detail = fmt.Sprintf("unknown %s/%s", src.App, src.Category)
 			bad = true
 		}
-		printInfo(fmt.Sprintf("  [%d]", i+1), detail, bad, useColor)
+		printInfo(w, fmt.Sprintf("  [%d]", i+1), detail, bad, useColor)
 	}
 
 	if validationErr != nil {
@@ -238,73 +229,11 @@ func renderFrame(frameIdx, colorIdx int, cfg agent.Config, validationErr error, 
 		if useColor {
 			prefix = colorRed + "error" + colorReset
 		}
-		fmt.Fprintf(os.Stdout, "%s: %v\n", prefix, validationErr)
+		fmt.Fprintf(w, "%s: %v\n", prefix, validationErr)
 	}
 }
 
-func printStaticBanner(cfg agent.Config, validationErr error, useColor bool) {
-	if useColor {
-		fmt.Fprint(os.Stdout, colorDark)
-	}
-	fmt.Fprint(os.Stdout, logoFrames[0])
-	if useColor {
-		fmt.Fprint(os.Stdout, colorReset)
-	}
-	fmt.Fprint(os.Stdout, "\n\n")
-
-	// separator
-	if useColor {
-		fmt.Fprint(os.Stdout, colorDim)
-	}
-	fmt.Fprint(os.Stdout, "---info---")
-	if useColor {
-		fmt.Fprint(os.Stdout, colorReset)
-	}
-	fmt.Fprint(os.Stdout, "\n\n")
-
-	printInfo("id", cfg.ID, validationErr != nil && !protocol.ValidName(cfg.ID), useColor)
-	printInfo("hostname", cfg.Hostname, false, useColor)
-	printInfo("server", cfg.Server, cfg.Server == "", useColor)
-	printInfo("retry", fmt.Sprintf("%v (%v)", cfg.Retry, cfg.RetryDelay), false, useColor)
-	tokenStatus := "set"
-	tokenBad := false
-	if cfg.Token == "" {
-		tokenStatus = "missing"
-		tokenBad = true
-	}
-	printInfo("token", tokenStatus, tokenBad, useColor)
-	printInfo("sources", fmt.Sprintf("%d", len(cfg.Sources)), len(cfg.Sources) == 0, useColor)
-
-	for i, src := range cfg.Sources {
-		var detail string
-		bad := false
-		switch src.Type {
-		case "file":
-			detail = fmt.Sprintf("file %s/%s -> %s", src.App, src.Category, src.Path)
-			bad = src.Path == ""
-		case "journald":
-			detail = fmt.Sprintf("journald %s/%s -> %s", src.App, src.Category, src.Unit)
-			bad = src.Unit == ""
-		case "docker":
-			detail = fmt.Sprintf("docker %s/%s -> %s", src.App, src.Category, src.Container)
-			bad = src.Container == ""
-		default:
-			detail = fmt.Sprintf("unknown %s/%s", src.App, src.Category)
-			bad = true
-		}
-		printInfo(fmt.Sprintf("  [%d]", i+1), detail, bad, useColor)
-	}
-
-	if validationErr != nil {
-		prefix := "error"
-		if useColor {
-			prefix = colorRed + "error" + colorReset
-		}
-		fmt.Fprintf(os.Stdout, "%s: %v\n", prefix, validationErr)
-	}
-}
-
-func printInfo(label, value string, bad bool, useColor bool) {
+func printInfo(w io.Writer, label, value string, bad bool, useColor bool) {
 	l := label
 	v := value
 	if useColor {
@@ -317,7 +246,7 @@ func printInfo(label, value string, bad bool, useColor bool) {
 	} else if bad {
 		v = "[ERROR] " + value
 	}
-	fmt.Fprintf(os.Stdout, "%s: %s\n", l, v)
+	fmt.Fprintf(w, "%s: %s\n", l, v)
 }
 
 func shouldColor() bool {
