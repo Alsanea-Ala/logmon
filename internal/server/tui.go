@@ -388,6 +388,11 @@ type loadMsg struct {
 type recordMsg protocol.StoredRecord
 type agentMsg agentStatus
 
+// storageErrMsg reports a failed write from runtime.append. The TUI shows it
+// through the same path as a load or scan error rather than a separate one,
+// since it answers the same question: why the data on screen might be wrong.
+type storageErrMsg struct{ err error }
+
 // tickMsg advances the ingest graph. The next tick is scheduled when one
 // arrives rather than on a timer, so exactly one is ever outstanding: a
 // scheduler that re-armed itself on every Update would compound into a tick
@@ -866,6 +871,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case agentMsg:
 		status := agentStatus(message.(agentMsg))
 		m.agents[status.ID] = status
+		return m, nil
+
+	case storageErrMsg:
+		m.err = msg.err
 		return m, nil
 	}
 	return m, nil

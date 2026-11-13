@@ -25,6 +25,11 @@ const (
 	idleTimeout      = 15 * time.Minute
 )
 
+// errorLog is where headless mode reports a storage failure. A package
+// variable rather than a field threaded through every constructor, so a test
+// can capture it by swapping it out for the duration of the test.
+var errorLog io.Writer = os.Stderr
+
 type AllowedAgent struct {
 	TokenSHA256 string `yaml:"token_sha256"`
 }
@@ -285,6 +290,7 @@ func (run *runtime) handle(conn net.Conn) {
 			Level:      record.Level,
 		}
 		if err := run.append(stored); err != nil {
+			run.reportStorageError(err)
 			return
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -420,6 +426,18 @@ func (run *runtime) disconnect(id string, conn net.Conn) {
 	run.agents[id] = status
 	run.mu.Unlock()
 	run.notify(agentMsg(status))
+}
+
+// reportStorageError surfaces a failed append. With a TUI running this goes
+// through the message loop like any other error; printing to stderr instead
+// would corrupt the alt screen. Headless has no screen to corrupt and no other
+// way to see it, so it goes to errorLog.
+func (run *runtime) reportStorageError(err error) {
+	if run.program == nil {
+		fmt.Fprintf(errorLog, "storage error: %v\n", err)
+		return
+	}
+	run.notify(storageErrMsg{err: err})
 }
 
 func (run *runtime) notify(message tea.Msg) {
