@@ -835,7 +835,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.tick()
 
 	case recordMsg:
-		m.scanVersion++
+		// scanVersion is not touched here: bumping it on every record made any
+		// scan already in flight look stale and its result got dropped by the
+		// scanMsg case, with nothing to retry it.
 		record := protocol.StoredRecord(message.(recordMsg))
 		// Counted above the selection gate: the global rate covers every agent
 		// the server is ingesting, including the ones whose records are not on
