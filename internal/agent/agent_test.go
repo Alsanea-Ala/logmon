@@ -151,6 +151,21 @@ func TestJournalArgsIncludesAll(t *testing.T) {
 	t.Fatalf("journalArgs() = %v, missing --all", args)
 }
 
+// TestDockerArgsSinceIsExclusive covers finding 6: docker logs --since is
+// inclusive, so resuming at the last seen timestamp resends it on every
+// restart while the container is stopped.
+func TestDockerArgsSinceIsExclusive(t *testing.T) {
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	args := dockerArgs(Source{Container: "web"}, &sourceState{dockerSince: &since})
+	want := "--since=" + since.Add(time.Nanosecond).Format(time.RFC3339Nano)
+	for _, a := range args {
+		if a == want {
+			return
+		}
+	}
+	t.Fatalf("dockerArgs() = %v, want %q", args, want)
+}
+
 // TestCollectCommandIgnoresJournaldStderr covers finding 5: journalctl's own
 // warnings arrive on stderr and are not JSON. Merging them into the same
 // stream as stdout makes parseCommandLine fail on the warning line and kills

@@ -166,13 +166,21 @@ func journalArgs(source Source, state *sourceState) []string {
 }
 
 func collectDocker(ctx context.Context, source Source, state *sourceState, records chan<- protocol.Record) error {
+	return collectCommand(ctx, source, state, records, "docker", dockerArgs(source, state)...)
+}
+
+// dockerArgs builds the docker logs invocation. --since is inclusive of its
+// timestamp, so resuming at the last seen record's own time would resend it
+// on every restart while the container is stopped; nudging forward one
+// nanosecond excludes it.
+func dockerArgs(source Source, state *sourceState) []string {
 	args := []string{"logs", "--follow", "--timestamps"}
 	if state.dockerSince != nil {
-		args = append(args, "--since="+state.dockerSince.Format(time.RFC3339Nano))
+		args = append(args, "--since="+state.dockerSince.Add(time.Nanosecond).Format(time.RFC3339Nano))
 	} else if !source.FromBeginning {
 		args = append(args, "--tail=0")
 	}
-	return collectCommand(ctx, source, state, records, "docker", append(args, source.Container)...)
+	return append(args, source.Container)
 }
 
 func collectCommand(ctx context.Context, source Source, state *sourceState, records chan<- protocol.Record, name string, args ...string) error {
