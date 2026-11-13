@@ -1,8 +1,11 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +97,114 @@ func mustParseDate(s string) time.Time {
 		panic(err)
 	}
 	return parsed
+}
+
+// TestLoadRecordsSeeksRatherThanParsingTheWholeFile is finding 17: a file
+// much larger than maxVisibleRecords must still load only the tail window,
+// in order, exactly maxVisibleRecords long.
+func TestLoadRecordsSeeksRatherThanParsingTheWholeFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "logs.jsonl")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 2500
+	encoder := json.NewEncoder(file)
+	for i := 0; i < total; i++ {
+		if err := encoder.Encode(protocol.StoredRecord{Line: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	message := loadRecords(path, 9)().(loadMsg)
+	if message.err != nil {
+		t.Fatal(message.err)
+	}
+	if len(message.records) != maxVisibleRecords {
+		t.Fatalf("got %d records, want %d", len(message.records), maxVisibleRecords)
+	}
+	for i, record := range message.records {
+		want := strconv.Itoa(total - maxVisibleRecords + i)
+		if record.Line != want {
+			t.Fatalf("records[%d].Line = %q, want %q (order/window is wrong)", i, record.Line, want)
+		}
+	}
+}
+
+// TestLoadRecordsHandlesAFileSmallerThanOneChunk is finding 17's small-file
+// path: a file under tailReadChunk bytes must still load every record, in
+// order, with no error from reading past the start of the file.
+func TestLoadRecordsHandlesAFileSmallerThanOneChunk(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "logs.jsonl")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := json.NewEncoder(file)
+	for i := 0; i < 5; i++ {
+		if err := encoder.Encode(protocol.StoredRecord{Line: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	message := loadRecords(path, 1)().(loadMsg)
+	if message.err != nil {
+		t.Fatal(message.err)
+	}
+	if len(message.records) != 5 {
+		t.Fatalf("got %d records, want 5: %+v", len(message.records), message.records)
+	}
+	for i, record := range message.records {
+		if record.Line != strconv.Itoa(i) {
+			t.Fatalf("records[%d].Line = %q, want %q", i, record.Line, strconv.Itoa(i))
+		}
+	}
+}
+
+// TestLoadRecordsNeverReachesAHugeEarlierLine is the test that actually
+// distinguishes finding 17's seek from a whole-file parse: a single line far
+// earlier in the file, bigger than protocol.MaxFrameSize, would fail a
+// forward scan immediately. Seeking backward from the end for only the
+// records the panel shows must never reach it.
+func TestLoadRecordsNeverReachesAHugeEarlierLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "logs.jsonl")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(strings.Repeat("x", protocol.MaxFrameSize+1024) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	encoder := json.NewEncoder(file)
+	const tailRecords = 2500
+	for i := 0; i < tailRecords; i++ {
+		if err := encoder.Encode(protocol.StoredRecord{Line: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	message := loadRecords(path, 3)().(loadMsg)
+	if message.err != nil {
+		t.Fatalf("a huge line far earlier in the file should never be reached: %v", message.err)
+	}
+	if len(message.records) != maxVisibleRecords {
+		t.Fatalf("got %d records, want %d", len(message.records), maxVisibleRecords)
+	}
+	if last := message.records[len(message.records)-1].Line; last != strconv.Itoa(tailRecords-1) {
+		t.Fatalf("last record is %q, want %q", last, strconv.Itoa(tailRecords-1))
+	}
 }
 
 // TestUpdateStorageErrMsgShowsTheErrorInTheLogPanel is finding 4's TUI half:
