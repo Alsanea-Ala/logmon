@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -157,6 +158,42 @@ func TestReleaseJobRejectsForkPullRequests(t *testing.T) {
 		t.Errorf("release job if: %q does not restrict head_repository to this repository; "+
 			"a fork's branch can be named main too", job.If)
 	}
+}
+
+// TestEveryActionIsPinnedToAFullSHA guards against a floating tag ref on any
+// uses:. release-tag.yml pushes to main with an admin token in the same job
+// that runs orhun/git-cliff-action, so a tag ref there (or on actions/checkout
+// in the same job) lets whoever controls that tag run code with that token.
+func TestEveryActionIsPinnedToAFullSHA(t *testing.T) {
+	entries, err := os.ReadDir(workflowsDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", workflowsDir, err)
+	}
+
+	shaRE := regexp.MustCompile(`^[^@]+@[0-9a-f]{40}$`)
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yml") {
+			continue
+		}
+		w := loadWorkflow(t, entry.Name())
+		for job, def := range w.Jobs {
+			for _, step := range def.Steps {
+				if step.Uses == "" {
+					continue
+				}
+				checked++
+				if !shaRE.MatchString(step.Uses) {
+					t.Errorf("%s/%s: uses: %q is not pinned to a full 40-hex commit SHA",
+						entry.Name(), job, step.Uses)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("checked no uses: references at all")
+	}
+	t.Logf("checked %d uses: references", checked)
 }
 
 func bumpScript(t *testing.T) string {

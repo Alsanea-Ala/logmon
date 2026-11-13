@@ -42,7 +42,7 @@ jobs:
     outputs:
       version: ${{ steps.bump.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Required. The range since the last release commit needs the whole
           # history; a shallow clone makes the commit range and the changelog
@@ -237,7 +237,7 @@ jobs:
         # step skips only itself, so without this guard the remaining steps
         # would still run against an empty version.
         if: steps.bump.outputs.version != ''
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4
         with:
           config: cliff.toml
           # Pinned rather than left to the action's default, so a bump in
