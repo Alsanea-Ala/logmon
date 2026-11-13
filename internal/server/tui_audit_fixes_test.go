@@ -2,8 +2,10 @@ package server
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Alsanea-Ala/logmon/internal/protocol"
 )
@@ -42,6 +44,56 @@ func TestRecordMsgDoesNotStaleAScanInFlight(t *testing.T) {
 	if m.scanVersion != version {
 		t.Fatalf("scanVersion changed from %d to %d on a recordMsg", version, m.scanVersion)
 	}
+}
+
+// TestCollapsedTreeNodeStaysCollapsedAcrossRecords is finding 7: buildFileTree
+// always creates nodes with Expanded: true, and recordMsg rebuilt the tree on
+// every record, which reopened any folder the operator had just collapsed.
+func TestCollapsedTreeNodeStaysCollapsedAcrossRecords(t *testing.T) {
+	dataDir := t.TempDir()
+	m := newModel(dataDir)
+	existing := logFile{
+		Date: "2026-01-01", App: "billing", Agent: "prod-1",
+		Path: filepath.Join(dataDir, "2026-01-01", "billing", "prod-1.jsonl"),
+	}
+	m.files = []logFile{existing}
+	m.buildFileTree()
+
+	// treeFlattened is [root, dateNode, appNode, fileNode] fully expanded.
+	// Collapse the date node (index 1).
+	if len(m.treeFlattened) != 4 || m.treeFlattened[1].Depth != 1 {
+		t.Fatalf("expected [root, date, app, file]: %+v", m.treeFlattened)
+	}
+	m.treeFlattened[1].Expanded = false
+	m.flattenTree()
+	if len(m.treeFlattened) != 2 {
+		t.Fatalf("collapsing the date node should hide its children: %+v", m.treeFlattened)
+	}
+
+	// A record for the existing file: no new file, tree should not rebuild.
+	m.Update(recordMsg(protocol.StoredRecord{
+		ReceivedAt: mustParseDate("2026-01-01"), AgentID: "prod-1", App: "billing", Line: "x",
+	}))
+	if len(m.treeFlattened) != 2 || m.treeFlattened[1].Expanded {
+		t.Fatalf("existing-file record reopened the collapsed node: %+v", m.treeFlattened)
+	}
+
+	// A record for a new file in the same date: the tree rebuilds, but the
+	// date node's collapsed state must survive the rebuild.
+	m.Update(recordMsg(protocol.StoredRecord{
+		ReceivedAt: mustParseDate("2026-01-01"), AgentID: "prod-2", App: "billing", Line: "y",
+	}))
+	if len(m.treeFlattened) != 2 || m.treeFlattened[1].Expanded {
+		t.Fatalf("new-file record under a collapsed node reopened it: %+v", m.treeFlattened)
+	}
+}
+
+func mustParseDate(s string) time.Time {
+	parsed, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
 }
 
 // TestUpdateStorageErrMsgShowsTheErrorInTheLogPanel is finding 4's TUI half:
