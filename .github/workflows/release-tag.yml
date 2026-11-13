@@ -1,8 +1,11 @@
 name: release-tag
 
 # Gated on ci.yml rather than duplicating it. workflow_run fires for every
-# ci.yml completion, including branch pushes, so the head_branch check is what
-# keeps a release off anything that is not main.
+# ci.yml completion, including branch pushes and pull requests, so the
+# head_branch check alone is not enough: a fork can open a PR from a branch of
+# its own named "main", and that PR's ci.yml run also reports head_branch ==
+# 'main'. The event check restricts this to runs triggered by a push, and the
+# head_repository check restricts it to pushes to this repository, not a fork.
 #
 # Requires a repository secret this file cannot create: ACTIONS_PUSH_TOKEN, a
 # fine-grained token belonging to an account with admin rights on this repo.
@@ -32,7 +35,9 @@ jobs:
     name: bump, changelog, tag
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.bump.outputs.version }}
