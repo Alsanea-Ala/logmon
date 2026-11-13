@@ -96,3 +96,36 @@ func TestAppsAreUniqueAndStable(t *testing.T) {
 		t.Fatalf("apps() = %v", got)
 	}
 }
+
+// TestEmitSanitizesInvalidUTF8BeforeChunking covers finding 2: JSON encoding
+// turns each invalid byte into a 3-byte U+FFFD, so a chunk cut from the raw
+// bytes can decode back on the receiving end larger than MaxLineSize even
+// though it was cut to fit.
+func TestEmitSanitizesInvalidUTF8BeforeChunking(t *testing.T) {
+	source := Source{Type: "file", App: "app", Category: "test"}
+	line := strings.Repeat("a", protocol.MaxLineSize-2) + "\xff\xff\xff\xff"
+	records := make(chan protocol.Record, 4)
+	if err := emit(context.Background(), records, source, line, "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	chunks := 0
+	for len(records) > 0 {
+		record := <-records
+		chunks++
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded protocol.Record
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if len(decoded.Line) > protocol.MaxLineSize {
+			t.Fatalf("chunk %d decodes to %d bytes, over MaxLineSize", chunks, len(decoded.Line))
+		}
+	}
+	if chunks == 0 {
+		t.Fatal("expected at least one chunk")
+	}
+}
