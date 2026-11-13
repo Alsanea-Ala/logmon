@@ -22,6 +22,7 @@ const workflowsDir = "../../.github/workflows"
 // workflow is the subset of a workflow this package inspects.
 type workflow struct {
 	Jobs map[string]struct {
+		If    string `yaml:"if"`
 		Steps []struct {
 			ID   string `yaml:"id"`
 			Name string `yaml:"name"`
@@ -132,6 +133,29 @@ func TestReleaseStepsAreGuarded(t *testing.T) {
 			t.Errorf("step %q has if: %q, which does not reference the bump "+
 				"step's output", s.Name, s.If)
 		}
+	}
+}
+
+// TestReleaseJobRejectsForkPullRequests pins the fix for a job that gates on
+// head_branch alone: workflow_run fires for pull_request completions too, and
+// a fork can name its own branch "main", so head_branch == 'main' is also
+// true for a PR from such a fork. The release job's if: must also require
+// the triggering ci.yml run to be a push, and to a head_repository matching
+// this one, or a fork's green PR can push to main with an admin token.
+func TestReleaseJobRejectsForkPullRequests(t *testing.T) {
+	w := loadWorkflow(t, "release-tag.yml")
+	job, ok := w.Jobs["release"]
+	if !ok {
+		t.Fatal("no job named release in release-tag.yml")
+	}
+
+	if !strings.Contains(job.If, "github.event.workflow_run.event == 'push'") {
+		t.Errorf("release job if: %q does not restrict to push-triggered ci.yml runs; "+
+			"a pull_request run can carry the same head_branch", job.If)
+	}
+	if !strings.Contains(job.If, "github.event.workflow_run.head_repository.full_name == github.repository") {
+		t.Errorf("release job if: %q does not restrict head_repository to this repository; "+
+			"a fork's branch can be named main too", job.If)
 	}
 }
 
