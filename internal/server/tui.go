@@ -850,7 +850,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			Agent: record.AgentID,
 			Path:  filepath.Join(m.dataDir, record.ReceivedAt.Format("2006-01-02"), record.App, record.AgentID+".jsonl"),
 		}
-		index := m.ensureFile(file)
+		index, added := m.ensureFile(file)
 		if index == m.fileIndex {
 			// Below the gate, so this counts only the agent whose records the
 			// log panel is about to show.
@@ -867,7 +867,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.categoryIndex = categoryIndex(m.categories, selectedCategory)
 			m.lineIndex = max(0, len(m.filtered())-1)
 		}
-		m.buildFileTree()
+		if added {
+			// Only rebuild when a new file actually joined the tree. Rebuilding
+			// on every record reset every node to buildFileTree's Expanded:
+			// true default, which reopened any folder the operator had just
+			// collapsed.
+			m.buildFileTree()
+		}
 		return m, nil
 
 	case agentMsg:
@@ -1234,20 +1240,34 @@ func (m *model) getFileMaxIndex() int {
 }
 
 func (m *model) buildFileTree() {
+	// Carry over whatever the previous tree had expanded, keyed by date and by
+	// date+app, so a rebuild (new file, rescan) does not reopen a folder the
+	// operator just collapsed. A node with no prior entry defaults to open,
+	// same as before.
+	dateExpanded, appExpanded := collectExpanded(m.fileTree)
+
 	root := &fileNode{Name: "logs", Expanded: true, Depth: 0}
 	dateMap := make(map[string]*fileNode)
 
 	for _, f := range m.files {
 		dateNode, ok := dateMap[f.Date]
 		if !ok {
-			dateNode = &fileNode{Name: f.Date, Expanded: true, Date: f.Date, Depth: 1}
+			expanded := true
+			if e, ok := dateExpanded[f.Date]; ok {
+				expanded = e
+			}
+			dateNode = &fileNode{Name: f.Date, Expanded: expanded, Date: f.Date, Depth: 1}
 			dateMap[f.Date] = dateNode
 			root.Children = append(root.Children, dateNode)
 		}
 
 		appNode := findChild(dateNode, f.App)
 		if appNode == nil {
-			appNode = &fileNode{Name: f.App, Expanded: true, App: f.App, Depth: 2}
+			expanded := true
+			if e, ok := appExpanded[f.Date+"/"+f.App]; ok {
+				expanded = e
+			}
+			appNode = &fileNode{Name: f.App, Expanded: expanded, App: f.App, Depth: 2}
 			dateNode.Children = append(dateNode.Children, appNode)
 		}
 
@@ -1277,6 +1297,28 @@ func (m *model) buildFileTree() {
 
 	m.fileTree = root
 	m.flattenTree()
+	// The flattened list can shrink if a folder collapsed as part of this
+	// rebuild; the cursor must not point past its end.
+	if m.treeIndex > m.getFileMaxIndex() {
+		m.treeIndex = m.getFileMaxIndex()
+	}
+}
+
+// collectExpanded walks an existing tree and records the Expanded state of
+// its date and app nodes, keyed by date and by date+"/"+app respectively.
+func collectExpanded(root *fileNode) (dateExpanded, appExpanded map[string]bool) {
+	dateExpanded = make(map[string]bool)
+	appExpanded = make(map[string]bool)
+	if root == nil {
+		return dateExpanded, appExpanded
+	}
+	for _, dateNode := range root.Children {
+		dateExpanded[dateNode.Date] = dateNode.Expanded
+		for _, appNode := range dateNode.Children {
+			appExpanded[dateNode.Date+"/"+appNode.App] = appNode.Expanded
+		}
+	}
+	return dateExpanded, appExpanded
 }
 
 func findChild(parent *fileNode, name string) *fileNode {
@@ -2933,10 +2975,14 @@ func recordMatches(record protocol.StoredRecord, needle string, scope filterScop
 	return strings.Contains(strings.ToLower(haystack), needle)
 }
 
-func (m *model) ensureFile(file logFile) int {
+// ensureFile records file in m.files if it is not already there, and reports
+// whether it added one. Callers use that to skip rebuilding the file tree for
+// a record that landed in a file already on screen, which is what keeps a
+// collapsed tree folder collapsed as records keep arriving.
+func (m *model) ensureFile(file logFile) (index int, added bool) {
 	for i := range m.files {
 		if m.files[i].Path == file.Path {
-			return i
+			return i, false
 		}
 	}
 	selectedPath := ""
@@ -2957,7 +3003,7 @@ func (m *model) ensureFile(file logFile) int {
 	if selectedPath == "" {
 		m.fileIndex = fileIndex
 	}
-	return fileIndex
+	return fileIndex, true
 }
 
 func scanFiles(dataDir string, version int) tea.Cmd {
