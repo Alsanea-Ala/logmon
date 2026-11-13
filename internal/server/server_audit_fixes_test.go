@@ -89,3 +89,35 @@ func TestHandleReportsAStorageFailure(t *testing.T) {
 		t.Fatalf("a failed append should be reported on errorLog, got %q", buf.String())
 	}
 }
+
+// TestAppendRefusesOnADisabledPath is finding 12: a path already in
+// run.failed (a prior rollback failure) must refuse the write outright rather
+// than attempt another append that could partially succeed.
+func TestAppendRefusesOnADisabledPath(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	record := protocol.StoredRecord{
+		ReceivedAt: time.Now().UTC(), AgentID: "prod-1", Hostname: "api-01",
+		Source: "file", App: "billing", Category: "error", Line: "payment failed",
+	}
+	path := filepath.Join(record.ReceivedAt.Format(time.DateOnly), record.App, record.AgentID+".jsonl")
+
+	run := &runtime{root: root, failed: map[string]error{path: errors.New("rollback failed")}}
+	err = run.append(record)
+	if err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("append on a disabled path should refuse, got %v", err)
+	}
+
+	matches, globErr := filepath.Glob(filepath.Join(dir, "*", "billing", "prod-1.jsonl"))
+	if globErr != nil {
+		t.Fatal(globErr)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("append wrote to a disabled path: %v", matches)
+	}
+}
