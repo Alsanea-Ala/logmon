@@ -49,7 +49,8 @@ intends to ship, and the server uses it as the allowlist for `Record.App` — a
 record naming an app the agent did not declare is rejected, so an agent cannot
 write into an app directory it never claimed.
 
-`AgentID` must satisfy `ValidName`: 1–128 characters of `A-Za-z0-9._-`.
+`AgentID` must satisfy `ValidName`: 1–128 characters of `A-Za-z0-9._-`, not
+made only of dots, since `.` and `..` are not usable as directory names.
 
 ### `Record`
 

@@ -133,12 +133,12 @@ again, at the cost of duplicates. See
 
 | Event | What happens |
 |---|---|
-| Disk full mid-write | The write fails, the file is rolled back to the size it had before, the record is refused, and the agent retries |
+| Disk full mid-write | The write fails, the file is rolled back to the size it had before, the record is refused, the server reports the error (stderr with `--no-tui`, log panel with the TUI), and the agent retries |
 | Rollback also fails | The partition is **disabled**: every later append to it is refused for the life of the process, so damage stops compounding. Cleared by restarting the server |
 | Server unreachable | The agent retries every `retry_delay` — **flat, no exponential backoff and no jitter**. Every agent on the network reconnects on the same cadence, default 2s |
 | Handshake stalls | Dropped by the server at 5s |
 | Record fails validation | `Ack{ok:false}`, the connection continues |
-| A partition contains a malformed line | The whole partition fails to load. There is no skip-bad-lines path |
+| A partition contains a malformed line | The bad line is skipped and the rest of the partition loads |
 | Storage directory unwritable at startup | The server exits with `create data directory` |
 
 ### The 15-minute idle timeout

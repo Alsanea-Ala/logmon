@@ -50,7 +50,7 @@ Three types. Two of them shell out to a host CLI.
 | Type | Reads | Needs |
 |---|---|---|
 | `file` | a path, tailed | read access to the file |
-| `journald` | `journalctl --follow` | membership of the right journal group — varies by distribution |
+| `journald` | `journalctl --follow --all` | membership of the right journal group — varies by distribution |
 | `docker` | `docker logs --follow` | docker group or socket access, effectively root |
 
 `Source` on the wire is the *type*, not the path: `file`, `journald`, `docker`.
@@ -115,6 +115,9 @@ queue in front of the agent, not a change here.
 and a failed source. There is no exponential backoff and no jitter — the delay
 is flat. Against a server that is down, every agent on the network reconnects
 on the same 2-second cadence.
+
+Before each retry the agent prints one line to stderr naming what failed and
+why. Nothing is printed when the agent is shutting down.
 
 ## Configuration resolution
 
