@@ -307,6 +307,10 @@ func journalPriority(raw json.RawMessage) string {
 // one log entry, and colouring only its first fragment would make the rest look
 // like unrelated unlabelled lines.
 func emit(ctx context.Context, records chan<- protocol.Record, source Source, line, level string, sourceTime *time.Time) error {
+	// Invalid bytes are sanitised before chunking, not after: JSON encoding
+	// turns each one into a 3-byte U+FFFD, so a chunk cut to MaxLineSize from
+	// the raw bytes can decode back on the server larger than MaxLineSize.
+	line = strings.ToValidUTF8(line, "\uFFFD")
 	for {
 		end := min(len(line), protocol.MaxLineSize)
 		for end < len(line) && end > 0 && line[end]&0xc0 == 0x80 {
