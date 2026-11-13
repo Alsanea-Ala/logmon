@@ -3092,7 +3092,10 @@ func connectedCount(agents map[string]agentStatus) int {
 
 func safeText(value string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		// unicode.IsControl also catches the C1 range (U+0080-U+009F), which
+		// r < 0x20 || r == 0x7f missed. U+009B is a CSI introducer on xterm,
+		// so a C1 byte in log text could otherwise inject an escape sequence.
+		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
