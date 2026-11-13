@@ -20,6 +20,9 @@ func TestValidName(t *testing.T) {
 		{"too long", strings.Repeat("a", 129), false},
 		{"slash", "../prod", false},
 		{"space", "prod 1", false},
+		{"single dot", ".", false},
+		{"double dot", "..", false},
+		{"triple dot", "...", false},
 		{"unicode", "prod-\u00e9", false},
 	}
 

@@ -68,12 +68,18 @@ func ValidName(s string) bool {
 	if len(s) == 0 || len(s) > 128 {
 		return false
 	}
+	onlyDots := true
 	for _, r := range s {
 		if r != '-' && r != '_' && r != '.' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
 			return false
 		}
+		if r != '.' {
+			onlyDots = false
+		}
 	}
-	return true
+	// a name made only of dots (".", "..", ...) resolves to the data root or
+	// an ancestor, where the TUI never lists the files it produces
+	return !onlyDots
 }
 
 func Scanner(r io.Reader) *bufio.Scanner {
