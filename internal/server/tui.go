@@ -1,7 +1,7 @@
 package server
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -3047,6 +3047,82 @@ func scanFiles(dataDir string, version int) tea.Cmd {
 	}
 }
 
+// tailReadChunk is how much readTailLines reads per step when seeking
+// backward from the end of a file. Large enough that a typical log file's
+// last maxVisibleRecords lines come from a single read.
+const tailReadChunk = 64 * 1024
+
+// readTailLines returns the file's lines from the end, without parsing or
+// even reading whatever precedes them. It grows a window backward from EOF in
+// tailReadChunk steps until the window holds at least minLines newlines or
+// reaches the start of the file.
+//
+// A single line is bounded by protocol.MaxFrameSize, the same limit the old
+// bufio.Scanner buffer enforced: if the window grows past what minLines lines
+// at that bound could occupy without finding enough newlines, the line
+// responsible for that is reported as too long rather than reading the rest
+// of a corrupt file looking for one that is not there.
+func readTailLines(file *os.File, minLines int) ([][]byte, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	offset := info.Size()
+	if offset == 0 {
+		return nil, nil
+	}
+
+	limit := int64(minLines+1) * int64(protocol.MaxFrameSize)
+	var buf []byte
+	newlines := 0
+	step := int64(tailReadChunk)
+	for {
+		// The window doubles on each step and only the new chunk is counted,
+		// so the total work stays linear in the bytes read. A fixed step that
+		// re-counted the whole window is quadratic, and a file of
+		// maximum-size lines takes thousands of steps to fill the window.
+		step = min(step, offset)
+		offset -= step
+		chunk := make([]byte, step, step+int64(len(buf)))
+		if _, err := file.ReadAt(chunk, offset); err != nil {
+			return nil, err
+		}
+		newlines += bytes.Count(chunk, []byte{'\n'})
+		buf = append(chunk, buf...)
+		if offset == 0 || newlines >= minLines {
+			break
+		}
+		if int64(len(buf)) > limit {
+			return nil, fmt.Errorf("log line exceeds %d bytes", protocol.MaxFrameSize)
+		}
+		step = int64(len(buf))
+	}
+
+	// A window that stopped short of the file start begins mid-line: that
+	// fragment is the tail of a line whose start fell outside the window, not
+	// a line of its own, so it is dropped rather than parsed.
+	if offset > 0 {
+		if i := bytes.IndexByte(buf, '\n'); i >= 0 {
+			buf = buf[i+1:]
+		} else {
+			buf = nil
+		}
+	}
+
+	lines := bytes.Split(buf, []byte{'\n'})
+	if n := len(lines); n > 0 && len(lines[n-1]) == 0 {
+		// A trailing "\n" splits into a final empty element; every file
+		// written by run.append ends in one.
+		lines = lines[:n-1]
+	}
+	for _, line := range lines {
+		if len(line) > protocol.MaxFrameSize {
+			return nil, fmt.Errorf("log line exceeds %d bytes", protocol.MaxFrameSize)
+		}
+	}
+	return lines, nil
+}
+
 func loadRecords(path string, version int) tea.Cmd {
 	return func() tea.Msg {
 		file, err := os.Open(path)
@@ -3055,27 +3131,24 @@ func loadRecords(path string, version int) tea.Cmd {
 		}
 		defer file.Close()
 
-		records := make([]protocol.StoredRecord, 0, maxVisibleRecords)
-		next := 0
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 64*1024), protocol.MaxFrameSize)
-		for scanner.Scan() {
-			var record protocol.StoredRecord
-			if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-				return loadMsg{version: version, path: path, err: err}
-			}
-			if len(records) < maxVisibleRecords {
-				records = append(records, record)
-				continue
-			}
-			records[next] = record
-			next = (next + 1) % maxVisibleRecords
-		}
-		if err := scanner.Err(); err != nil {
+		lines, err := readTailLines(file, maxVisibleRecords+1)
+		if err != nil {
 			return loadMsg{version: version, path: path, err: err}
 		}
-		if next > 0 {
-			records = append(records[next:], records[:next]...)
+
+		records := make([]protocol.StoredRecord, 0, len(lines))
+		for _, line := range lines {
+			var record protocol.StoredRecord
+			if err := json.Unmarshal(line, &record); err != nil {
+				// A line that failed to parse (e.g. a half-written one after a
+				// crash) is skipped, not fatal: the alternative is a file that
+				// never opens again because of one bad line.
+				continue
+			}
+			records = append(records, record)
+		}
+		if len(records) > maxVisibleRecords {
+			records = records[len(records)-maxVisibleRecords:]
 		}
 		return loadMsg{version: version, path: path, records: records}
 	}

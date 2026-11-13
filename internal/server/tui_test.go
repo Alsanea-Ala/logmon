@@ -93,7 +93,7 @@ func TestScanFilesSortsAndFilters(t *testing.T) {
 	}
 }
 
-func TestLoadRecordsKeepsLatestAndReportsMalformedData(t *testing.T) {
+func TestLoadRecordsKeepsLatestAndSkipsMalformedData(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "logs.jsonl")
 	file, err := os.Create(path)
@@ -118,12 +118,42 @@ func TestLoadRecordsKeepsLatestAndReportsMalformedData(t *testing.T) {
 		t.Fatalf("unexpected loaded record window: first=%q last=%q len=%d", message.records[0].Line, message.records[len(message.records)-1].Line, len(message.records))
 	}
 
+	// A half-written line, e.g. after a crash, is skipped rather than failing
+	// the whole file: one bad line must not hide every good one around it.
 	malformed := filepath.Join(dir, "malformed.jsonl")
 	if err := os.WriteFile(malformed, []byte("{\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if message := loadRecords(malformed, 5)().(loadMsg); message.err == nil {
-		t.Fatal("expected malformed record error")
+	if message := loadRecords(malformed, 5)().(loadMsg); message.err != nil || len(message.records) != 0 {
+		t.Fatalf("malformed line should be skipped, not fatal: err=%v records=%v", message.err, message.records)
+	}
+}
+
+// TestLoadRecordsSkipsOneBadLineAmongGoodOnes is the case loadRecords exists
+// to not break on: a crash mid-write leaves a truncated line between two good
+// ones, and the file must still open with both good records intact.
+func TestLoadRecordsSkipsOneBadLineAmongGoodOnes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "logs.jsonl")
+	good1, err := json.Marshal(protocol.StoredRecord{Line: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	good2, err := json.Marshal(protocol.StoredRecord{Line: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(good1) + "\n{\"line\": \"truncated\n" + string(good2) + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	message := loadRecords(path, 1)().(loadMsg)
+	if message.err != nil {
+		t.Fatalf("one bad line among good ones should not error: %v", message.err)
+	}
+	if len(message.records) != 2 || message.records[0].Line != "first" || message.records[1].Line != "second" {
+		t.Fatalf("expected both good records, got %+v", message.records)
 	}
 }
 
