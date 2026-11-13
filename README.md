@@ -303,7 +303,7 @@ resolve from the process working directory.
 | Type | Required target | Collector | `from_beginning: false` |
 |---|---|---|---|
 | `file` | `path` | `github.com/nxadm/tail` | Seek to current file end |
-| `journald` | `unit` | `journalctl --follow --output=json` | Start with `--lines=0` |
+| `journald` | `unit` | `journalctl --follow --output=json --all` | Start with `--lines=0` |
 | `docker` | `container` | `docker logs --follow --timestamps` | Start with `--tail=0` |
 
 Every source also requires `app` and `category`. `from_beginning` defaults to
@@ -313,8 +313,9 @@ Cursors are per-source and live only in memory. They differ in precision:
 
 - **journald** resumes from an exact journal cursor (`--after-cursor`), so a
   reconnect does not re-read entries.
-- **docker** resumes from the timestamp of the last line seen (`--since`), which
-  is coarse. A reconnect can re-emit the tail of the log.
+- **docker** resumes one nanosecond after the timestamp of the last line seen
+  (`--since`), so the last line is not sent again. A second line with the exact
+  same timestamp would be skipped.
 - **file** resumes from a byte offset, and infers rotation from inode change or a
   shrinking file. `rename` then create and `copytruncate` can each produce a gap
   or a duplicate block.
@@ -893,9 +894,10 @@ Worth knowing before you rely on this in production:
 - Receipt timestamps are assigned when the server stores the record, not when the
   agent read it. Records buffered through an outage all appear at reconnect time.
 
-The agent retries silently. It prints a startup banner and config summary, then
-produces no further output, so an outage is invisible unless you watch the TUI or
-the storage directory.
+The agent prints one line to stderr before every retry, naming the source or
+connection and the error, for example
+`connect 10.0.0.5:9000: connection refused; retrying in 2s`. A retry loop repeats
+that line every `retry_delay`.
 
 ## Troubleshooting
 
@@ -914,8 +916,8 @@ sources: 1
 ```
 
 If you see that block, the config parsed and every source was accepted. After
-it, the agent is silent. That is the main reason Logmon feels opaque: there are
-no runtime logs.
+it, the agent prints only failures: one stderr line per retry, as described
+above.
 
 | Symptom | Likely cause |
 |---|---|

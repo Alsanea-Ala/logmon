@@ -73,17 +73,15 @@ The panel loads at most the latest 1,000 records from the open partition, and
 there is no pagination and no search across files. Older records are still on
 disk.
 
-### Loading a partition reads the whole file
+### `r` walks the whole data directory
 
-Even though only 1,000 are kept, the entire file is read and unmarshalled every
-time you open it and on every `r`. A partition with tens of megabytes of history
-is slow to open, and gets slower as it grows. `r` walks the whole data
-directory, so it gets slower with total history too.
+Opening a partition reads only its last 1,000 lines, but `r` lists every date,
+app and agent directory, so it gets slower with total history.
 
 ### The time window is filtering
 
 `t` cycles `5m`, `1h`, `24h`, `all`. The default is `all`, but if it has been
-cycled the window is a **display** filter — the file is still read in full. The
+cycled the window is a **display** filter over the loaded 1,000 records. The
 current window is in the status bar.
 
 ## Nothing is being stored at all

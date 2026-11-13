@@ -72,13 +72,13 @@ The interface scans `data/`, then loads one partition at a time.
 
 Two details that are easy to get wrong when reasoning about cost:
 
-- **Loading a partition reads the whole file.** The last 1,000 records are kept
-  in a ring buffer, but every line is read and unmarshalled to get them. The cap
-  bounds memory, not I/O. A partition with 40 MB of history costs a full read on
-  every open and on every `r`.
-- **One malformed line fails the whole partition.** `loadRecords` returns the
-  error rather than skipping the line, so a truncated record makes the file
-  unreadable in the interface — see [failure modes](#failure-modes) below.
+- **Loading a partition reads only its tail.** `readTailLines` reads backward
+  from the end of the file, doubling the window, until it holds the last 1,000
+  lines. Only those lines are unmarshalled, so open cost does not grow with the
+  file's history.
+- **A malformed line is skipped.** `loadRecords` drops a line that does not
+  parse, such as one truncated by a crash, and loads the rest — see
+  [failure modes](#failure-modes) below.
 
 What follows from that:
 
@@ -107,11 +107,11 @@ would mean reading files the operator did not ask for.
 |---|---|
 | `data/` missing at startup | Created with `0750`; the server does not mind. |
 | `data/` unwritable | Fails at startup with `create data directory`. |
-| Disk full mid-write | The write fails, the file is rolled back, the record is refused. The agent sees `Ack{ok:false}` and retries. |
+| Disk full mid-write | The write fails, the file is rolled back, the record is refused and the connection closed. The server reports the error: on stderr with `--no-tui`, in the log panel with the TUI. The agent reconnects and resends. |
 | Rollback fails | The partition is disabled. Appends to it are refused for the life of the process. |
 | A record arrives for an unknown app | Rejected by `validateRecord` before any path is built. |
-| A line is truncated by something outside Logmon | The partition still appends, but `loadRecords` fails on it, so the file will not open in the interface. Repair or remove the line; there is no skip-bad-lines path. |
-| A partition grows very large | Every open and every `r` reads it end to end. Archive or split it by hand. |
+| A line is truncated by something outside Logmon | The partition still appends, and `loadRecords` skips the bad line and loads the rest. |
+| A partition grows very large | Opening it reads only the tail. Disk use still grows; archive or split it by hand. |
 | Clock jumps backwards | Records still land under the date the server computed at receipt. Files are not reordered. |
 
 ## Sizing
