@@ -165,3 +165,46 @@ func TestServeWorkersReturnOnContextCancellation(t *testing.T) {
 	}
 	<-serveErr
 }
+
+// TestValidateRecordRejectsControlCharacters is finding 5: a category
+// carrying an escape sequence reached the operator terminal unsanitized.
+func TestValidateRecordRejectsControlCharacters(t *testing.T) {
+	tests := []struct {
+		name     string
+		category string
+		wantErr  bool
+	}{
+		{"ANSI escape", "\x1b[31m", true},
+		{"C1 control", "\u009b", true},
+		{"DEL", "\x7f", true},
+		{"embedded tab", "tab\there", true},
+		{"invalid UTF-8", string([]byte{0xff, 0xfe}), true},
+		{"plain word", "web", false},
+		{"non-ASCII letters", "café", false},
+		{"space-separated words", "a b", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			record := protocol.Record{Source: "file", App: "billing", Category: test.category, Line: "x"}
+			err := validateRecord(record, map[string]bool{"billing": true})
+			if test.wantErr && err == nil {
+				t.Fatalf("category %q: expected validation error", test.category)
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("category %q: unexpected error: %v", test.category, err)
+			}
+		})
+	}
+}
+
+// TestAuthenticateRejectsControlCharactersInHostname keeps the stored
+// hostname consistent with the category check: both ride into the TUI
+// header unsanitized otherwise.
+func TestAuthenticateRejectsControlCharactersInHostname(t *testing.T) {
+	token := "01234567890123456789012345678901"
+	run := &runtime{config: Config{Agents: map[string]AllowedAgent{"prod-1": {TokenSHA256: TokenHash(token)}}}}
+	hello := protocol.Hello{Version: protocol.Version, AgentID: "prod-1", Hostname: "api\x1b]0;pwned\x07-01", Token: token, Apps: []string{"billing"}}
+	if run.authenticate(hello) {
+		t.Fatal("authenticate accepted a hostname containing control characters")
+	}
+}
