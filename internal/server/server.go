@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Alsanea-Ala/logmon/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
@@ -324,6 +326,9 @@ func (run *runtime) authenticate(hello protocol.Hello) bool {
 	if hello.Version != protocol.Version || !protocol.ValidName(hello.AgentID) || hello.Hostname == "" || len(hello.Hostname) > 255 {
 		return false
 	}
+	if !utf8.ValidString(hello.Hostname) || containsControl(hello.Hostname) {
+		return false
+	}
 	for _, app := range hello.Apps {
 		if !protocol.ValidName(app) {
 			return false
@@ -348,6 +353,9 @@ func validateRecord(record protocol.Record, apps map[string]bool) error {
 	if record.Category == "" || len(record.Category) > 128 {
 		return fmt.Errorf("invalid category")
 	}
+	if !utf8.ValidString(record.Category) || containsControl(record.Category) {
+		return fmt.Errorf("invalid category")
+	}
 	if len(record.Line) > protocol.MaxLineSize {
 		return fmt.Errorf("log line is too large")
 	}
@@ -360,6 +368,18 @@ func validateRecord(record protocol.Record, apps map[string]bool) error {
 		return fmt.Errorf("invalid source")
 	}
 	return nil
+}
+
+// containsControl reports whether s contains any control rune (C0, DEL, or
+// C1), the class an operator terminal would act on rather than display, such
+// as an escape sequence that could set the clipboard via OSC 52.
+func containsControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (run *runtime) append(record protocol.StoredRecord) error {

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Alsanea-Ala/logmon/internal/protocol"
 	"gopkg.in/yaml.v3"
@@ -101,17 +103,33 @@ func ParseSource(kind, spec string) (Source, error) {
 	return source, nil
 }
 
+// containsControl reports whether s contains any control rune (C0, DEL, or
+// C1). Duplicated from the server's own check rather than imported: the
+// agent must not depend on internal/server.
+func containsControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (cfg Config) Validate() error {
 	if !protocol.ValidName(cfg.ID) {
 		return fmt.Errorf("agent id must contain only letters, numbers, dot, dash, or underscore")
 	}
-	// Mirrors the server-side handshake check, so an agent that validates
-	// locally cannot still be rejected at connect time.
+	// Mirrors the server-side handshake and record checks, so an agent that
+	// validates locally cannot still be rejected at connect time or have a
+	// record NACKed over hostname or category.
 	if cfg.Hostname == "" {
 		return fmt.Errorf("agent hostname is required")
 	}
 	if len(cfg.Hostname) > 255 {
 		return fmt.Errorf("agent hostname must be at most 255 characters")
+	}
+	if !utf8.ValidString(cfg.Hostname) || containsControl(cfg.Hostname) {
+		return fmt.Errorf("agent hostname must not contain control characters")
 	}
 	if cfg.Server == "" {
 		return fmt.Errorf("server address is required")
@@ -131,6 +149,9 @@ func (cfg Config) Validate() error {
 		}
 		if source.Category == "" || len(source.Category) > 128 {
 			return fmt.Errorf("source %d category must contain 1-128 characters", i+1)
+		}
+		if !utf8.ValidString(source.Category) || containsControl(source.Category) {
+			return fmt.Errorf("source %d category must not contain control characters", i+1)
 		}
 		switch source.Type {
 		case "file":
