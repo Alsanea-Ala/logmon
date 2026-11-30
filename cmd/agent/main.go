@@ -83,22 +83,16 @@ func newCommand(run func(context.Context, agent.Config) error) *cobra.Command {
 
 			validationErr := cfg.Validate()
 
-			// start animated banner
-			bannerCtx, bannerCancel := context.WithCancel(cmd.Context())
-			bannerDone := make(chan struct{})
-			go animateBanner(bannerCtx, cfg, validationErr, bannerDone)
+			// Print the banner fully before run starts, so run's stderr
+			// output (e.g. "retrying in ...") is never written underneath
+			// a banner that is still being drawn.
+			showBanner(cfg, validationErr)
 
 			if validationErr != nil {
-				bannerCancel()
-				<-bannerDone
 				return validationErr
 			}
 
-			err = run(cmd.Context(), cfg)
-
-			bannerCancel()
-			<-bannerDone
-			return err
+			return run(cmd.Context(), cfg)
 		},
 	}
 
@@ -116,16 +110,12 @@ func newCommand(run func(context.Context, agent.Config) error) *cobra.Command {
 }
 
 const (
-	colorReset  = "\x1b[0m"
-	colorDark   = "\x1b[38;5;31m" // dark cyan-blue
-	colorCyan   = "\x1b[38;5;38m" // cyan
-	colorTeal   = "\x1b[38;5;44m" // teal
-	colorAqua   = "\x1b[38;5;51m" // aqua
-	colorWhite  = "\x1b[37m"
-	colorGreen  = "\x1b[32m"
-	colorRed    = "\x1b[31m"
-	colorYellow = "\x1b[33m"
-	colorDim    = "\x1b[2m"
+	colorReset = "\x1b[0m"
+	colorDark  = "\x1b[38;5;31m" // dark cyan-blue
+	colorWhite = "\x1b[37m"
+	colorGreen = "\x1b[32m"
+	colorRed   = "\x1b[31m"
+	colorDim   = "\x1b[2m"
 )
 
 // LOGMON banner - user provided design
@@ -136,41 +126,20 @@ const logo = `██╗      ██████╗  ██████╗ ██
 ███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║╚██████╔╝██║ ╚████║
 ╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝`
 
-var logoColors = []string{colorDark, colorCyan, colorTeal, colorAqua}
-
-func animateBanner(ctx context.Context, cfg agent.Config, validationErr error, done chan struct{}) {
-	defer close(done)
-
-	useColor := shouldColor()
-	if !useColor {
+// showBanner renders the startup banner once, synchronously, so the caller
+// can be sure it is fully written to stdout before anything else is printed.
+func showBanner(cfg agent.Config, validationErr error) {
+	if !shouldColor() {
 		printBanner(os.Stdout, cfg, validationErr, "", false)
 		return
 	}
 
 	fmt.Fprint(os.Stdout, "\x1b[H\x1b[2J")
-
-	colorIdx := 0
-	ticker := time.NewTicker(300 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			fmt.Fprint(os.Stdout, "\x1b[H")
-			printBanner(os.Stdout, cfg, validationErr, colorDark, true)
-			return
-		case <-ticker.C:
-			fmt.Fprint(os.Stdout, "\x1b[H")
-			printBanner(os.Stdout, cfg, validationErr, logoColors[colorIdx], useColor)
-			colorIdx = (colorIdx + 1) % len(logoColors)
-		}
-	}
+	printBanner(os.Stdout, cfg, validationErr, colorDark, true)
 }
 
 // printBanner renders the logo, the config summary, and any validation error
-// to w. logoColor is ignored unless useColor is set, so the animated and
-// static paths can share this rendering with only the colour varying between
-// ticks.
+// to w. logoColor is ignored unless useColor is set.
 func printBanner(w io.Writer, cfg agent.Config, validationErr error, logoColor string, useColor bool) {
 	if useColor {
 		fmt.Fprint(w, logoColor)
