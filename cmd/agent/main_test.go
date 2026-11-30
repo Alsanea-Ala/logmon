@@ -53,9 +53,8 @@ func bannerFixtures() (invalidCfg, validCfg agent.Config, invalidErr error) {
 // before they were merged into printBanner, by running both through
 // captureStdout and transcribing the result. They pin the exact bytes that
 // must still come out of printBanner for the no-colour/validation-error path
-// (used when NO_COLOR or non-TTY) and the colour/valid-config path (used by
-// both the ticker and the final static frame on ctx.Done, which always
-// render with colorDark/colorIdx 0).
+// (used when NO_COLOR or non-TTY) and the colour/valid-config path (the
+// single frame showBanner prints on a TTY, always in colorDark).
 const wantNoColorInvalid = logo + "\n\n" +
 	"---info---" + "\n\n" +
 	"id: [ERROR] \n" +
@@ -89,11 +88,6 @@ func TestPrintBannerMatchesPreRefactorOutput(t *testing.T) {
 	colorValidStatic := captureStdout(t, func() { printBanner(os.Stdout, validCfg, nil, colorDark, true) })
 	if colorValidStatic != wantColorValid {
 		t.Fatalf("colour + valid config (static path) changed:\ngot:  %q\nwant: %q", colorValidStatic, wantColorValid)
-	}
-
-	colorValidFrame := captureStdout(t, func() { printBanner(os.Stdout, validCfg, nil, logoColors[0], true) })
-	if colorValidFrame != wantColorValid {
-		t.Fatalf("colour + valid config (ticker path) changed:\ngot:  %q\nwant: %q", colorValidFrame, wantColorValid)
 	}
 }
 
