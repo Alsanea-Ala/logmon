@@ -24,6 +24,24 @@ import (
 
 const (
 	handshakeTimeout = 5 * time.Second
+
+	// flushInterval is how often queued records are handed to the TUI. Ten
+	// frames a second is more than an operator reads and it is what decouples
+	// ingest from rendering: the cost of a frame is now paid per flush instead
+	// of per record.
+	flushInterval = 100 * time.Millisecond
+
+	// maxPendingRecords bounds the flush queue so a TUI that has stopped
+	// draining it cannot grow memory without limit. A record can carry up to
+	// protocol.MaxLineSize of text, so this is a memory bound, not a display
+	// one.
+	//
+	// Overflow trims the oldest half rather than refusing the newest record:
+	// the log panel holds the newest maxVisibleRecords and nothing older is
+	// reachable from it anyway, so dropping the front keeps exactly what the
+	// panel could show. Trimmed records are counted and reported, so the
+	// ingest graph still shows the true rate.
+	maxPendingRecords = 2 * maxVisibleRecords
 )
 
 // errorLog is where headless mode reports a storage failure. A package
@@ -61,6 +79,14 @@ type runtime struct {
 	agents  map[string]agentStatus
 	failed  map[string]error
 	workers sync.WaitGroup
+	// pending holds stored records on their way to the TUI, and dropped
+	// counts the ones trimmed to hold maxPendingRecords. A handler appends
+	// under this mutex and returns; flushRecords drains it on a timer. A
+	// handler that sent to the program itself waited for a render, which is
+	// what limited every agent to the TUI's frame rate.
+	pendingMu sync.Mutex
+	pending   []protocol.StoredRecord
+	dropped   int
 	// ctx is set once, before serve spawns any handler, and read by handle
 	// to close a connection on shutdown. It is nil in tests that construct a
 	// runtime directly and call handle without going through serve.
@@ -193,6 +219,10 @@ func Run(ctx context.Context, cfg Config, noTUI bool, guiConfigPath string) erro
 	}
 	program := tea.NewProgram(model, options...)
 	run.program = program
+	// Records reach the TUI from here and nowhere else, so no handler ever
+	// waits on a render. It returns when ctx is cancelled, and the
+	// workers.Wait below is what joins it rather than leaking it.
+	run.workers.Go(func() { run.flushRecords(ctx) })
 	go func() {
 		err := run.serve(ctx, listener)
 		serverErrors <- err
@@ -317,8 +347,9 @@ func (run *runtime) handle(conn net.Conn) {
 			return
 		}
 		_ = conn.SetWriteDeadline(time.Time{})
-		run.seen(hello.AgentID, stored.ReceivedAt)
-		run.notify(recordMsg(stored))
+		// Queue, never send: the TUI's LastSeen and its graph both come out
+		// of the record itself, on the flush loop's goroutine.
+		run.enqueue(stored)
 	}
 }
 
@@ -441,13 +472,59 @@ func (run *runtime) register(hello protocol.Hello, conn net.Conn) {
 	run.notify(agentMsg(status))
 }
 
-func (run *runtime) seen(id string, at time.Time) {
-	run.mu.Lock()
-	status := run.agents[id]
-	status.LastSeen = at
-	run.agents[id] = status
-	run.mu.Unlock()
-	run.notify(agentMsg(status))
+// enqueue queues a stored record for the TUI. It takes a mutex and appends,
+// which is all a handler should ever pay to show a line on screen. Headless
+// mode has nothing to show it to, so nothing is kept.
+func (run *runtime) enqueue(record protocol.StoredRecord) {
+	if run.program == nil {
+		return
+	}
+	run.pendingMu.Lock()
+	defer run.pendingMu.Unlock()
+	if len(run.pending) >= maxPendingRecords {
+		// Trim the oldest half, see maxPendingRecords. Copying in place
+		// rather than reslicing keeps the backing array bounded too; it is
+		// safe because takePending hands its slice away and leaves nil
+		// behind, so this never touches a slice the TUI is holding.
+		trim := len(run.pending) - maxPendingRecords/2
+		run.pending = append(run.pending[:0], run.pending[trim:]...)
+		run.dropped += trim
+	}
+	run.pending = append(run.pending, record)
+}
+
+// takePending hands the queue over and resets it. The caller owns the slice
+// returned: pending is left nil rather than truncated, so a handler appending
+// a moment later cannot write into an array the TUI is reading.
+func (run *runtime) takePending() ([]protocol.StoredRecord, int) {
+	run.pendingMu.Lock()
+	defer run.pendingMu.Unlock()
+	records, dropped := run.pending, run.dropped
+	run.pending, run.dropped = nil, 0
+	return records, dropped
+}
+
+// flushRecords delivers queued records to the TUI as one message at most every
+// flushInterval, and only when there is something to deliver. An idle server
+// sends nothing, so the model is not woken to re-render the same frame.
+//
+// It returns on ctx cancel without a final flush: the TUI is gone by then, and
+// program.Send after the program has stopped is a no-op anyway.
+func (run *runtime) flushRecords(ctx context.Context) {
+	ticker := time.NewTicker(flushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			records, dropped := run.takePending()
+			if len(records) == 0 && dropped == 0 {
+				continue
+			}
+			run.notify(recordBatchMsg{records: records, dropped: dropped})
+		}
+	}
 }
 
 func (run *runtime) disconnect(id string, conn net.Conn) {

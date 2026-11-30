@@ -388,6 +388,25 @@ type loadMsg struct {
 type recordMsg protocol.StoredRecord
 type agentMsg agentStatus
 
+// recordBatchMsg carries every record the server stored since the last flush,
+// along with how many it had to drop to stay inside its buffer.
+//
+// One message rather than one per record. Bubble Tea runs View() after every
+// message, and every handler goroutine used to wait on program.Send for each
+// record it stored, which pinned the whole server's ingest rate to the cost of
+// two frames per record. The flush loop that sends this lives in server.go,
+// outside the model, because the graph tick is the only timer in here and
+// exactly one of those is ever outstanding.
+//
+// dropped feeds the global graph. The rate is what the graph is for, and a
+// trimmed batch is exactly when that rate matters, so a dropped record still
+// has to count. It cannot count in the per-agent series: that needs the record
+// itself to know whose it was.
+type recordBatchMsg struct {
+	records []protocol.StoredRecord
+	dropped int
+}
+
 // storageErrMsg reports a failed write from runtime.append. The TUI shows it
 // through the same path as a load or scan error rather than a separate one,
 // since it answers the same question: why the data on screen might be wrong.
@@ -641,9 +660,11 @@ type model struct {
 	//
 	// Two series rather than one: the global rate is what an operator watching
 	// the server wants, and the selected agent's rate is what explains the lines
-	// directly below it. Both are countable here because server.go notifies
-	// every stored record to the TUI, before the selection gate in the
-	// recordMsg case drops the ones that are not on screen.
+	// directly below it. Both are countable here because server.go sends every
+	// stored record to the TUI, and applyRecord counts above the selection gate
+	// that drops the ones which are not on screen. A record the server had to
+	// drop to bound its flush buffer still counts globally, through
+	// recordBatchMsg.dropped.
 	graphEnabled     bool
 	graphCounts      []int // all agents, records per second
 	graphPending     int
@@ -856,43 +877,19 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		// scanVersion is not touched here: bumping it on every record made any
 		// scan already in flight look stale and its result got dropped by the
 		// scanMsg case, with nothing to retry it.
-		record := protocol.StoredRecord(message.(recordMsg))
-		// Counted above the selection gate: the global rate covers every agent
-		// the server is ingesting, including the ones whose records are not on
-		// screen. Counting it below the gate would have made the graph
-		// describe only whatever file happened to be open.
-		m.graphPending++
-		file := logFile{
-			Date:  record.ReceivedAt.Format("2006-01-02"),
-			App:   record.App,
-			Agent: record.AgentID,
-			Path:  filepath.Join(m.dataDir, record.ReceivedAt.Format("2006-01-02"), record.App, record.AgentID+".jsonl"),
+		addedFile, selected := m.applyRecord(protocol.StoredRecord(msg))
+		m.refreshAfterRecords(addedFile, selected)
+		return m, nil
+
+	case recordBatchMsg:
+		m.graphPending += msg.dropped
+		addedFile, selected := false, false
+		for _, record := range msg.records {
+			added, hit := m.applyRecord(record)
+			addedFile = addedFile || added
+			selected = selected || hit
 		}
-		index, added := m.ensureFile(file)
-		if index == m.fileIndex {
-			// Below the gate, so this counts only the agent whose records the
-			// log panel is about to show.
-			m.fileGraphPending++
-			m.records = appendRecord(m.records, record)
-			if m.loadingPath == file.Path {
-				m.pending = appendRecord(m.pending, record)
-			}
-			if len(m.records) > maxVisibleRecords {
-				m.records = m.records[len(m.records)-maxVisibleRecords:]
-			}
-			m.recordsGen++
-			selectedCategory := m.categories[m.categoryIndex]
-			m.categories = recordCategories(m.records)
-			m.categoryIndex = categoryIndex(m.categories, selectedCategory)
-			m.lineIndex = max(0, len(m.filtered())-1)
-		}
-		if added {
-			// Only rebuild when a new file actually joined the tree. Rebuilding
-			// on every record reset every node to buildFileTree's Expanded:
-			// true default, which reopened any folder the operator had just
-			// collapsed.
-			m.buildFileTree()
-		}
+		m.refreshAfterRecords(addedFile, selected)
 		return m, nil
 
 	case agentMsg:
@@ -905,6 +902,73 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+// applyRecord folds one stored record into the model, reporting whether it
+// added a file to m.files and whether it landed in the selected file.
+//
+// The caller finishes with refreshAfterRecords. The split is what makes a
+// batch cheap: everything here is per record, and everything there is a
+// recompute over all the loaded records that only has to happen once.
+func (m *model) applyRecord(record protocol.StoredRecord) (addedFile, selected bool) {
+	// Counted above the selection gate: the global rate covers every agent
+	// the server is ingesting, including the ones whose records are not on
+	// screen. Counting it below the gate would have made the graph describe
+	// only whatever file happened to be open.
+	m.graphPending++
+	// LastSeen comes from the record itself. The server used to send an
+	// agentMsg alongside every record just to carry this timestamp, and that
+	// message cost a full Update and View per record. Only an agent already
+	// known here is touched: register's agentMsg is what introduces one, and
+	// inventing an entry from a record would list an agent with no hostname
+	// and no apps.
+	if status, ok := m.agents[record.AgentID]; ok && record.ReceivedAt.After(status.LastSeen) {
+		status.LastSeen = record.ReceivedAt
+		m.agents[record.AgentID] = status
+	}
+	date := record.ReceivedAt.Format("2006-01-02")
+	file := logFile{
+		Date:  date,
+		App:   record.App,
+		Agent: record.AgentID,
+		Path:  filepath.Join(m.dataDir, date, record.App, record.AgentID+".jsonl"),
+	}
+	index, added := m.ensureFile(file)
+	if index != m.fileIndex {
+		return added, false
+	}
+	// Below the gate, so this counts only the agent whose records the log
+	// panel is about to show.
+	m.fileGraphPending++
+	m.records = appendRecord(m.records, record)
+	if m.loadingPath == file.Path {
+		m.pending = appendRecord(m.pending, record)
+	}
+	if len(m.records) > maxVisibleRecords {
+		m.records = m.records[len(m.records)-maxVisibleRecords:]
+	}
+	m.recordsGen++
+	return added, true
+}
+
+// refreshAfterRecords runs the parts of ingest that are a function of the whole
+// record set rather than of one record: the category list walks every loaded
+// record, m.filtered() rebuilds the cache behind it, and buildFileTree rebuilds
+// the sidebar. Once per batch, not once per record.
+func (m *model) refreshAfterRecords(addedFile, selected bool) {
+	if selected {
+		selectedCategory := m.categories[m.categoryIndex]
+		m.categories = recordCategories(m.records)
+		m.categoryIndex = categoryIndex(m.categories, selectedCategory)
+		m.lineIndex = max(0, len(m.filtered())-1)
+	}
+	if addedFile {
+		// Only rebuild when a new file actually joined the tree. Rebuilding
+		// on every record reset every node to buildFileTree's Expanded:
+		// true default, which reopened any folder the operator had just
+		// collapsed.
+		m.buildFileTree()
+	}
 }
 
 func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
