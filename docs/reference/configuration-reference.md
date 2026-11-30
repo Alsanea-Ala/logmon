@@ -58,7 +58,7 @@ Top level. No wrapper key. Optional — without it, only defaults and
 | Key | Type | Default | Rules |
 |---|---|---|---|
 | `id` | string | none | **Required.** Valid name: 1–128 chars of `A-Za-z0-9._-`. Must be in the server allowlist. |
-| `hostname` | string | none | **Required**, 1–255 chars. No `os.Hostname()` fallback. |
+| `hostname` | string | none | **Required**, 1–255 chars, valid UTF-8, no control characters. No `os.Hostname()` fallback. |
 | `server` | string | `127.0.0.1:9000` | **Required** and non-empty. `host:port`. |
 | `token` | string | none | **At least 32 characters.** Falls back to `LOGMON_AGENT_TOKEN` when omitted. |
 | `retry` | bool | `true` | — |
@@ -74,7 +74,7 @@ Top level. No wrapper key. Optional — without it, only defaults and
 | `unit` | string | if `journald` | journald | Non-empty. |
 | `container` | string | if `docker` | docker | Non-empty. |
 | `app` | string | yes | all | Valid name, `[A-Za-z0-9._-]`. Also the storage directory name. |
-| `category` | string | yes | all | 1–128 characters. |
+| `category` | string | yes | all | 1–128 characters, valid UTF-8, no control characters. |
 | `from_beginning` | bool | yes | all | `false` follows only new lines. |
 
 `app` is not free text. It becomes a directory name under `data/`, and it is the
@@ -87,12 +87,14 @@ rejected as `invalid app`.
 agent id must contain only letters, numbers, dot, dash, or underscore
 agent hostname is required
 agent hostname must be at most 255 characters
+agent hostname must not contain control characters
 server address is required
 agent token must contain at least 32 characters
 retry delay must be positive
 at least one source is required
 source N app must contain only letters, numbers, dot, dash, or underscore
 source N category must contain 1-128 characters
+source N category must not contain control characters
 source N file path is required
 source N journal unit is required
 source N Docker container is required

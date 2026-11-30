@@ -992,8 +992,8 @@ tail -f /var/lib/logmon/$(date -u +%F)/<app>/<agent-id>.jsonl
 
 - Agent presence and last-seen state live only in server memory and reset when
   the server restarts.
-- There is no heartbeat. A silent connection expires after 15 minutes and
-  reconnects when the agent next sends a record.
+- There is no application-level heartbeat. TCP keepalive detects a dead peer;
+  a silent but healthy connection stays open indefinitely.
 
 ### Interface
 

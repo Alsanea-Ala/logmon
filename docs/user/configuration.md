@@ -120,11 +120,12 @@ The token must be at least **32 characters**.
 | `unit` | `journald` | systemd unit |
 | `container` | `docker` | container name |
 | `app` | all | required; also the storage directory name |
-| `category` | all | required, 1–128 characters |
+| `category` | all | required, 1–128 characters, valid UTF-8, no control characters |
 | `from_beginning` | all | `false` follows only new lines |
 
-`app` and `category` accept letters, numbers, `.`, `_` and `-`. Agent IDs
-accept the same set, up to 128 characters.
+`app` accepts letters, numbers, `.`, `_` and `-`. Agent IDs accept the same
+set, up to 128 characters. `category` is free text up to 128 characters, but
+must be valid UTF-8 with no control characters.
 
 An agent declares its apps in the handshake, and the server **rejects any record
 naming an app the agent did not declare**. An agent cannot write into an app
@@ -166,8 +167,8 @@ Before collecting, the agent draws its resolved configuration: ID, hostname,
 server, retry settings, token status, and each source. Fields that are wrong
 print in red, so a misconfigured agent tells you which one before exiting.
 
-`NO_COLOR`, or a stdout that is not a terminal, turns this into a static
-uncoloured banner.
+`NO_COLOR`, or a stdout that is not a terminal, turns this into an uncoloured
+banner.
 
 ### Adding sources from the command line
 
