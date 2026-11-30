@@ -60,6 +60,10 @@ type runtime struct {
 	agents  map[string]agentStatus
 	failed  map[string]error
 	workers sync.WaitGroup
+	// ctx is set once, before serve spawns any handler, and read by handle
+	// to close a connection on shutdown. It is nil in tests that construct a
+	// runtime directly and call handle without going through serve.
+	ctx context.Context
 }
 
 func DefaultConfig() Config {
@@ -150,10 +154,14 @@ func Run(ctx context.Context, cfg Config, noTUI bool, guiConfigPath string) erro
 		// headless mode: just serve, no TUI
 		go func() {
 			err := run.serve(ctx, listener)
-			serverErrors <- err
 			if err != nil {
+				// cancel() before the send below so ctx is already done by
+				// the time the main goroutine reaches workers.Wait(): every
+				// handler is watching ctx itself now, so nothing else closes
+				// a connection stuck mid-handshake.
 				cancel()
 			}
+			serverErrors <- err
 		}()
 		go func() {
 			<-ctx.Done()
@@ -161,7 +169,6 @@ func Run(ctx context.Context, cfg Config, noTUI bool, guiConfigPath string) erro
 		}()
 
 		serverErr := <-serverErrors
-		run.closeConnections()
 		run.workers.Wait()
 		if serverErr != nil && !errors.Is(serverErr, net.ErrClosed) {
 			return serverErr
@@ -202,7 +209,6 @@ func Run(ctx context.Context, cfg Config, noTUI bool, guiConfigPath string) erro
 	cancel()
 	listener.Close()
 	serverErr := <-serverErrors
-	run.closeConnections()
 	run.workers.Wait()
 	if tuiErr != nil {
 		return fmt.Errorf("run TUI: %w", tuiErr)
@@ -214,6 +220,7 @@ func Run(ctx context.Context, cfg Config, noTUI bool, guiConfigPath string) erro
 }
 
 func (run *runtime) serve(ctx context.Context, listener net.Listener) error {
+	run.ctx = ctx
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -236,6 +243,16 @@ func (run *runtime) serve(ctx context.Context, listener net.Listener) error {
 
 func (run *runtime) handle(conn net.Conn) {
 	defer conn.Close()
+	// closeConnections used to close only registered connections at
+	// shutdown, which left a connection still mid-handshake never closed.
+	// Watching ctx for the whole lifetime of the handler, handshake
+	// included, closes it at shutdown regardless of registration state.
+	ctx := run.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		// Keepalive tuning is best effort. A failure here degrades to the
 		// OS default rather than breaking the connection.
@@ -443,16 +460,6 @@ func (run *runtime) reportStorageError(err error) {
 func (run *runtime) notify(message tea.Msg) {
 	if run.program != nil {
 		run.program.Send(message)
-	}
-}
-
-func (run *runtime) closeConnections() {
-	run.mu.RLock()
-	defer run.mu.RUnlock()
-	for _, status := range run.agents {
-		if status.conn != nil {
-			status.conn.Close()
-		}
 	}
 }
 
