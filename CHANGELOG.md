@@ -10,6 +10,37 @@ every release. Edit the header above by hand; edit nothing below the marker.
 -->
 
 <!-- git-cliff: end of header -->
+## [0.2.2] - 2026-11-30
+
+### Bug Fixes
+
+- *(ci)* Refuse release runs from pull requests and forks
+- *(ci)* Pin every workflow action to a commit SHA
+- *(agent)* Replace invalid UTF-8 before splitting a line into frames
+- *(agent)* Read whole journald messages and keep journalctl stderr out of the parser
+- *(agent)* Report the error before every retry
+- *(agent)* Stop resending a stopped container's last line
+- *(server)* Report storage write failures
+- *(tui)* Blank C1 control characters in log text
+- *(tui)* Keep a rescan that is in flight when records arrive
+- *(tui)* Keep collapsed tree folders collapsed
+- *(tui)* Open a log file from its tail and skip lines that do not parse
+- *(protocol)* Reject names made only of dots
+- *(tui)* Keep the log panel live past the 1,000-record cap
+- *(agent)* Print the banner once, before collecting
+- *(server)* Close every connection on shutdown, handshake included
+- *(server)* Keep quiet agents connected
+- *(server)* Reject control characters in category and hostname
+
+### Performance
+
+- *(tui)* Skip the file scan for records on known files
+- *(server)* Stop ingest from waiting on the TUI render
+
+### Refactor
+
+- *(agent)* Print the startup banner from one function
+
 ## [0.2.1] - 2026-10-15
 
 ### Bug Fixes
