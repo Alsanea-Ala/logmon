@@ -547,15 +547,20 @@ type model struct {
 	categories    []string
 	categoryIndex int
 	records       []protocol.StoredRecord
-	lineIndex     int
-	agents        map[string]agentStatus
-	width         int
-	height        int
-	scanVersion   int
-	loadVersion   int
-	loadingPath   string
-	pending       []protocol.StoredRecord
-	err           error
+	// recordsGen counts every assignment or append to records. len(records)
+	// cannot stand in for "did records change": appendRecord both adds and
+	// evicts once the cap below is hit, so len stays at maxVisibleRecords
+	// forever while the content keeps moving. recordsGen still moves.
+	recordsGen  int
+	lineIndex   int
+	agents      map[string]agentStatus
+	width       int
+	height      int
+	scanVersion int
+	loadVersion int
+	loadingPath string
+	pending     []protocol.StoredRecord
+	err         error
 
 	// new TUI state
 	focus focusPane
@@ -607,8 +612,9 @@ type model struct {
 
 	// filtered() runs on every View() to produce about twenty rows out of up
 	// to a thousand records, so its result is cached and invalidated by key.
-	// len(m.records) changes on every append and is nil after a load, which is
-	// what makes it sufficient to key on.
+	// recordsGen changes on every assignment or append to m.records, which is
+	// what makes it sufficient to key on; len(m.records) is not, since it caps
+	// at maxVisibleRecords and stops moving while content still does.
 	filteredCache []protocol.StoredRecord
 	filteredKey   string
 
@@ -797,6 +803,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.buildFileTree()
 		if len(m.files) == 0 {
 			m.records = nil
+			m.recordsGen++
 			m.categories = []string{"all"}
 			m.fileIndex = 0
 			m.lineIndex = 0
@@ -816,6 +823,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		for _, record := range m.pending {
 			m.records = appendRecord(m.records, record)
 		}
+		m.recordsGen++
 		m.loadingPath = ""
 		m.pending = nil
 		m.categories = recordCategories(m.records)
@@ -862,6 +870,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if len(m.records) > maxVisibleRecords {
 				m.records = m.records[len(m.records)-maxVisibleRecords:]
 			}
+			m.recordsGen++
 			selectedCategory := m.categories[m.categoryIndex]
 			m.categories = recordCategories(m.records)
 			m.categoryIndex = categoryIndex(m.categories, selectedCategory)
@@ -2818,6 +2827,7 @@ func (m *model) renderStatusBar(minimal bool) string {
 func (m *model) loadSelected() tea.Cmd {
 	m.loadVersion++
 	m.records = nil
+	m.recordsGen++
 	m.categories = []string{"all"}
 	m.categoryIndex = 0
 	m.lineIndex = 0
@@ -2851,10 +2861,13 @@ func (m *model) filtered() []protocol.StoredRecord {
 
 // filterKey identifies the inputs filtered() depends on.
 //
-// len(m.records) stands in for the record set: it changes on every append
-// through appendRecord and drops to zero on loadSelected, and no other path
-// mutates m.records. Keying on content instead would mean hashing a thousand
-// records on every frame, which is the cost this cache exists to avoid.
+// m.recordsGen stands in for the record set: it moves on every assignment or
+// append to m.records, including the ones that evict the oldest record to
+// hold the cap, so it keeps moving once a file is full. len(m.records) does
+// not: it caps at maxVisibleRecords and stops changing exactly when the
+// content under it keeps shifting. Keying on content itself instead would
+// mean hashing a thousand records on every frame, which is the cost this
+// cache exists to avoid.
 func (m *model) filterKey() string {
 	category := ""
 	if len(m.categories) > 0 && m.categoryIndex > 0 {
@@ -2866,7 +2879,7 @@ func (m *model) filterKey() string {
 		strconv.Itoa(int(m.filterMatch)),
 		category,
 		m.agentFilter,
-		strconv.Itoa(len(m.records)),
+		strconv.Itoa(m.recordsGen),
 		strconv.FormatInt(int64(m.window()), 10),
 		m.windowBucket(),
 	}, "\x00")
