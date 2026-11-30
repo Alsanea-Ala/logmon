@@ -141,24 +141,12 @@ again, at the cost of duplicates. See
 | A partition contains a malformed line | The bad line is skipped and the rest of the partition loads |
 | Storage directory unwritable at startup | The server exits with `create data directory` |
 
-### The 15-minute idle timeout
+### Quiet agents stay connected
 
-The server sets a **15-minute read deadline on every record read**. An agent that
-sends nothing for fifteen minutes is disconnected, and reconnects on its next
-attempt.
-
-```go
-for {
-    conn.SetReadDeadline(time.Now().Add(idleTimeout))  // 15 * time.Minute
-    ...
-}
-```
-
-This is not a fault, but it looks like one if you are watching connection churn
-on a quiet source: an agent on a log that only writes hourly will reconnect every
-quarter hour, indefinitely. The alternative — a keepalive or a longer deadline —
-is not implemented, so the correct response to seeing it is to recognise it
-rather than to investigate it.
+There is no idle read deadline. A connection that sends nothing for hours is
+left open; TCP keepalive (a one-minute period) is what detects a peer that is
+actually gone, so an agent on a log that writes once an hour does not churn
+its connection.
 
 ## Capacity
 
@@ -215,8 +203,8 @@ goes through it, not a public issue.
 Every claim above, from the source:
 
 ```bash
-# 15-minute idle deadline, 5s handshake
-sed -n '22,26p' internal/server/server.go
+# 5s handshake timeout, keepalive instead of an idle deadline
+grep -n 'handshakeTimeout =\|SetKeepAlivePeriod' internal/server/server.go
 sed -n '/func (run \*runtime) handle/,/^}/p' internal/server/server.go
 
 # rollback and the disabled set

@@ -175,7 +175,7 @@ The startup screen prints resolved configuration. If it is missing fields or
 colours are wrong:
 
 - `NO_COLOR` is set, or stdout is not a terminal (a pipe, a systemd unit
-  without a TTY). The banner becomes static and uncoloured. That is intended.
+  without a TTY). The banner prints uncoloured. That is intended.
 
 If the agent is running but sending nothing:
 

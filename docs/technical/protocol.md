@@ -120,7 +120,9 @@ agent                                    server
   │◄─── Ack{ok:true} ────────────────────────│
 ```
 
-Timeouts: 5 s for the handshake, 15 min idle. Both live on the server side.
+Timeout: 5 s for the handshake, on the server side. There is no idle timeout
+on an established connection; TCP keepalive (one-minute period) is what
+detects a dead peer.
 
 ### Rejection
 
@@ -179,7 +181,7 @@ gets an `Ack{ok:false}` and the connection continues.
 
 ```text
 app        must be in the Hello's app set, and a valid name
-category   1–128 characters
+category   1–128 characters, valid UTF-8, no control characters
 line       ≤ 128 KiB
 level      ≤ 16 bytes
 source     one of file, journald, docker
@@ -207,5 +209,5 @@ deployment-ordering problem an operator controls.
 | Category | 128 bytes |
 | Agent ID | 128 bytes, `[A-Za-z0-9._-]` |
 | Handshake | 5 s |
-| Idle | 15 min |
+| Idle | none; TCP keepalive (1 min period) detects a dead peer |
 | Connections | `--max-connections`, default 100 |

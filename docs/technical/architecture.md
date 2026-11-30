@@ -142,8 +142,9 @@ What that costs, precisely:
   between them.
 
 Shutdown is ordered: `cancel()` stops the accept loop, `listener.Close()` wakes
-it, `closeConnections()` drops live agents, and `workers.Wait()` drains the
-connection goroutines before `Run` returns.
+it, each handler closes its own connection — handshake included — on seeing the
+context cancelled, and `workers.Wait()` drains the connection goroutines before
+`Run` returns.
 
 ## Concurrency
 

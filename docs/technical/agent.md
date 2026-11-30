@@ -162,8 +162,8 @@ empty `server`, a missing token — rather than aborting the screen, so a
 misconfigured agent shows which field is wrong before the process exits with the
 error on stderr. `hostname` is the exception: it is always printed plain.
 
-`NO_COLOR` or a non-terminal stdout disables colour and prints a static banner
-instead of animating.
+The banner is a single static frame, printed once before collection starts.
+`NO_COLOR` or a non-terminal stdout disables colour and prints it plain.
 
 ## Verify
 

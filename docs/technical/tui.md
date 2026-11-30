@@ -129,12 +129,13 @@ The status bar shows the active pair while the prompt is open:
 `filtered()` is cached, keyed on:
 
 ```text
-filter | scope | match | category | agent | len(records)
+filter | scope | match | category | agent | recordsGen
 ```
 
-`len(records)` changes on every append and drops to zero on load, which is what
-makes it a sufficient key on its own — the length is a proxy for "the contents
-changed".
+`recordsGen` is a counter bumped on every assignment or append to `records`.
+`len(records)` cannot serve as that proxy on its own: once a file hits the
+1,000-record cap, each append also evicts the oldest record, so the length
+stops moving while the content underneath it keeps changing.
 
 ## Severity
 
