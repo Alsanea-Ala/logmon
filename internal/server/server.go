@@ -22,7 +22,6 @@ import (
 
 const (
 	handshakeTimeout = 5 * time.Second
-	idleTimeout      = 15 * time.Minute
 )
 
 // errorLog is where headless mode reports a storage failure. A package
@@ -255,7 +254,9 @@ func (run *runtime) handle(conn net.Conn) {
 	defer stop()
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		// Keepalive tuning is best effort. A failure here degrades to the
-		// OS default rather than breaking the connection.
+		// OS default rather than breaking the connection. Keepalive, not a
+		// read deadline, is what detects a dead peer: a quiet but healthy
+		// agent can go long past any idle window we would otherwise impose.
 		_ = tcp.SetKeepAlive(true)
 		_ = tcp.SetKeepAlivePeriod(time.Minute)
 	}
@@ -284,7 +285,6 @@ func (run *runtime) handle(conn net.Conn) {
 		declaredApps[app] = true
 	}
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
 		var record protocol.Record
 		if err := protocol.Decode(scanner, &record); err != nil {
 			return

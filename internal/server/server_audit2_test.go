@@ -4,11 +4,76 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Alsanea-Ala/logmon/internal/protocol"
 )
+
+// deadlineTrackingConn counts calls to SetReadDeadline so a test can assert
+// the per-record loop never arms one; the TCP keepalive, not a read
+// deadline, is what is meant to detect a dead peer now.
+type deadlineTrackingConn struct {
+	net.Conn
+	readDeadlineCalls int32
+}
+
+func (c *deadlineTrackingConn) SetReadDeadline(t time.Time) error {
+	atomic.AddInt32(&c.readDeadlineCalls, 1)
+	return c.Conn.SetReadDeadline(t)
+}
+
+// TestHandleNeverSetsAReadDeadline is finding 3: a quiet but healthy agent
+// used to be dropped after 15 minutes of silence because the per-record loop
+// armed a read deadline on every iteration.
+func TestHandleNeverSetsAReadDeadline(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	token := "01234567890123456789012345678901"
+	run := &runtime{
+		config: Config{Agents: map[string]AllowedAgent{"prod-1": {TokenSHA256: TokenHash(token)}}},
+		root:   root,
+		agents: make(map[string]agentStatus),
+	}
+	serverConn, clientConn := net.Pipe()
+	tracked := &deadlineTrackingConn{Conn: serverConn}
+	done := make(chan struct{})
+	go func() {
+		run.handle(tracked)
+		close(done)
+	}()
+	defer func() {
+		clientConn.Close()
+		<-done
+	}()
+
+	encoder := json.NewEncoder(clientConn)
+	scanner := protocol.Scanner(clientConn)
+	if err := encoder.Encode(protocol.Hello{Version: protocol.Version, AgentID: "prod-1", Hostname: "api-01", Token: token, Apps: []string{"billing"}}); err != nil {
+		t.Fatal(err)
+	}
+	var ack protocol.Ack
+	if err := protocol.Decode(scanner, &ack); err != nil || !ack.OK {
+		t.Fatalf("hello ack: %+v, %v", ack, err)
+	}
+	if err := encoder.Encode(protocol.Record{Source: "file", App: "billing", Category: "error", Line: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.Decode(scanner, &ack); err != nil || !ack.OK {
+		t.Fatalf("record ack: %+v, %v", ack, err)
+	}
+
+	if calls := atomic.LoadInt32(&tracked.readDeadlineCalls); calls != 0 {
+		t.Fatalf("SetReadDeadline was called %d times; an idle agent would be dropped", calls)
+	}
+}
 
 // TestHandleReturnsPromptlyWhenContextCancelledDuringHandshake is finding 4:
 // a connection still mid-handshake when shutdown starts used to never be
