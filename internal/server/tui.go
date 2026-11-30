@@ -541,8 +541,14 @@ func panelTitle(pane focusPane) string {
 }
 
 type model struct {
-	dataDir       string
-	files         []logFile
+	dataDir string
+	files   []logFile
+	// fileSet mirrors the paths in files for ensureFile's fast path. It is
+	// rebuilt from scratch whenever files is replaced wholesale (scanMsg) and
+	// warmed lazily on the first linear scan for any path added another way,
+	// so a path missing from it is never trusted as absent — only a hit is
+	// trusted, which keeps it safe even when a test sets files directly.
+	fileSet       map[string]struct{}
 	fileIndex     int
 	categories    []string
 	categoryIndex int
@@ -800,6 +806,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.err = msg.err
 		m.files = msg.files
+		m.fileSet = make(map[string]struct{}, len(m.files))
+		for _, f := range m.files {
+			m.fileSet[f.Path] = struct{}{}
+		}
 		m.buildFileTree()
 		if len(m.files) == 0 {
 			m.records = nil
@@ -2992,9 +3002,30 @@ func recordMatches(record protocol.StoredRecord, needle string, scope filterScop
 // whether it added one. Callers use that to skip rebuilding the file tree for
 // a record that landed in a file already on screen, which is what keeps a
 // collapsed tree folder collapsed as records keep arriving.
+//
+// A linear scan here does not stay cheap: files grows by date*app*agent with
+// no retention, and every record pays the scan. ensureFile is called on every
+// recordMsg, so two fast paths skip it. The hottest case, a record for the
+// file already selected, is one comparison. The next, a record for a file
+// that is already known but not selected, is a map lookup; the caller only
+// ever compares the returned index against m.fileIndex, so the sentinel -1
+// is enough to report "not it" without finding its real position. fileSet is
+// only ever trusted on a hit: it is rebuilt wholesale when scanMsg replaces
+// files, and warmed lazily by the scan below otherwise, so a path missing
+// from it still falls through to the scan rather than being added twice.
 func (m *model) ensureFile(file logFile) (index int, added bool) {
+	if len(m.files) > 0 && m.files[m.fileIndex].Path == file.Path {
+		return m.fileIndex, false
+	}
+	if _, known := m.fileSet[file.Path]; known {
+		return -1, false
+	}
 	for i := range m.files {
 		if m.files[i].Path == file.Path {
+			if m.fileSet == nil {
+				m.fileSet = make(map[string]struct{}, len(m.files))
+			}
+			m.fileSet[file.Path] = struct{}{}
 			return i, false
 		}
 	}
@@ -3003,6 +3034,10 @@ func (m *model) ensureFile(file logFile) (index int, added bool) {
 		selectedPath = m.files[m.fileIndex].Path
 	}
 	m.files = append(m.files, file)
+	if m.fileSet == nil {
+		m.fileSet = make(map[string]struct{}, len(m.files))
+	}
+	m.fileSet[file.Path] = struct{}{}
 	sortFiles(m.files)
 	fileIndex := 0
 	for i := range m.files {
